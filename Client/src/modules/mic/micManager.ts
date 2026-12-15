@@ -12,8 +12,10 @@
  */
 
 import { useVoiceStore } from "@/store/useVoiceStore";
-import { voiceQueueManager } from "@/modules/voice/voiceQueueManager";
-import { audioPlayer } from "@/modules/voice/audioPlayer";
+import {
+  NOOP_PLAYBACK_COORDINATOR,
+  type PlaybackCoordinator,
+} from "./playbackCoordinator";
 import { micListener, MicListener } from "./listener";
 import { elevenLabsSTT, ElevenLabsSTT } from "./speechToText";
 import { wakeWordDetector, WakeWordDetector } from "./wakeWordDetector";
@@ -36,6 +38,7 @@ export class MicManager {
   private wakeWord: WakeWordDetector;
   private processor: SentenceProcessor;
   private router: ChatRouter;
+  private playback: PlaybackCoordinator = NOOP_PLAYBACK_COORDINATOR;
 
   private state: MicState = "disabled";
   private stateListeners: Set<MicStateListener> = new Set();
@@ -72,6 +75,19 @@ export class MicManager {
     voiceToTextService.onText((result: VoiceToTextResult) => {
       this.handleSpeechInput(result);
     });
+    voiceToTextService.onSpeechActivity(() => {
+      if (this.playback.isPlaying()) {
+        this.playback.duckVolume(0.15);
+      }
+    });
+  }
+
+  /**
+   * Registers an optional playback coordinator (e.g., TTS engine) for echo
+   * suppression, volume ducking, and voice stop commands.
+   */
+  public setPlaybackCoordinator(coordinator: PlaybackCoordinator | null): void {
+    this.playback = coordinator ?? NOOP_PLAYBACK_COORDINATOR;
   }
 
   public getState(): MicState {
@@ -157,10 +173,16 @@ export class MicManager {
     });
 
     this.listener.setOnSilence((silenceDurationMs: number) => {
+      if (this.playback.isDucked() && silenceDurationMs >= 1800) {
+        this.playback.restoreVolume();
+      }
       this.handleSilence(silenceDurationMs);
     });
 
     this.listener.setOnSpeechStart(() => {
+      if (this.playback.isPlaying()) {
+        this.playback.duckVolume(0.15);
+      }
       if (this.state === "listening") {
         console.log("[MicManager] Voice activity detected. Processing speech...");
       }
@@ -171,8 +193,13 @@ export class MicManager {
     });
 
     this.listener.setOnStatusChange((isListening: boolean) => {
-      if (!isListening && this.state !== "disabled") {
-        this.setState("idle");
+      if (!isListening) {
+        if (this.playback.isDucked()) {
+          this.playback.restoreVolume();
+        }
+        if (this.state !== "disabled") {
+          this.setState("idle");
+        }
       }
     });
   }
@@ -252,7 +279,7 @@ export class MicManager {
     this.wakeWord.reset();
     this.processor.clear();
     this.isFinalizingCommand = false;
-    audioPlayer.restoreVolume();
+    this.playback.restoreVolume();
     this.setState("disabled");
   }
 
@@ -340,14 +367,11 @@ export class MicManager {
 
     // 1. Voice Playback Interrupt Check (Immediate Stop)
     // Always check for stop, quiet, quite, mute, shut up
-    const isVoicePlaying =
-      audioPlayer.isPlaying ||
-      voiceQueueManager.getCurrentPlaying() !== null ||
-      voiceQueueManager.getSnapshot().totalInQueue > 0;
+    const isVoicePlaying = this.playback.isPlaying();
 
     // Instantly duck volume during active speech so microphone can hear user without shouting
     if (isVoicePlaying) {
-      audioPlayer.duckVolume(0.15);
+      this.playback.duckVolume(0.15);
     }
 
     const stopMatch =
@@ -356,9 +380,8 @@ export class MicManager {
 
     if (stopMatch) {
       console.log(`[MicManager] Voice stop command detected ("${stopMatch}"). Stopping playback immediately.`);
-      voiceQueueManager.stopAll();
-      audioPlayer.stop();
-      audioPlayer.restoreVolume();
+      this.playback.stopAll();
+      this.playback.restoreVolume();
 
       this.wakeWord.reset();
       this.processor.clear();
@@ -381,9 +404,9 @@ export class MicManager {
     // If Mira is actively speaking through the speakers, OR playback just ended (< 1200ms echo hangover window),
     // OR the incoming text matches recently spoken AI audio (self-echo):
     // DISCARD IMMEDIATELY! Do NOT detect wake words, do NOT append segments, do NOT submit to chat.
-    const timeSincePlayback = Date.now() - audioPlayer.lastPlaybackEnd;
+    const timeSincePlayback = Date.now() - this.playback.getLastPlaybackEnd();
     const isInEchoHangover = timeSincePlayback < 1200;
-    const isEcho = voiceQueueManager.isSelfEcho(clean);
+    const isEcho = this.playback.isEcho(clean);
 
     if (isVoicePlaying || isInEchoHangover || isEcho) {
       console.log(
@@ -503,8 +526,8 @@ export class MicManager {
       const silenceDurationMs = now - this.lastSpeechTime;
 
       // If audio was ducked and user stopped speaking for > 1.8s, restore volume
-      if (audioPlayer.isDucked && silenceDurationMs >= 1800) {
-        audioPlayer.restoreVolume();
+      if (this.playback.isDucked() && silenceDurationMs >= 1800) {
+        this.playback.restoreVolume();
       }
 
       // If collecting command and silence reached conversational threshold (1.8s), finalize and submit!
@@ -558,7 +581,7 @@ export class MicManager {
     const validation = this.processor.validateAndFormatCommand();
 
     if (!validation.isValid) {
-      audioPlayer.restoreVolume();
+      this.playback.restoreVolume();
       console.log(
         `[MicManager] Command rejected (reason: ${validation.reason}, raw: "${validation.rawText}")`
       );
@@ -599,7 +622,7 @@ export class MicManager {
     );
 
     // Ensure volume is restored back to previous level for new voice query response
-    audioPlayer.restoreVolume();
+    this.playback.restoreVolume();
 
     this.setState("submitting");
 

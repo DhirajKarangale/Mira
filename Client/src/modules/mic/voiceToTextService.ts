@@ -24,10 +24,14 @@ export class VoiceToTextService {
   private providers: Map<string, IVoiceToTextProvider> = new Map();
   private activeProviderId: string = "browser_speech";
   private onTextListeners: Set<VoiceToTextCallback> = new Set();
+  private onSpeechActivityListeners: Set<() => void> = new Set();
   private isRunning = false;
 
   constructor() {
     // Register built-in providers from separate provider scripts
+    browserSpeechProvider.setOnSpeechActivity(() => {
+      this.broadcastSpeechActivity();
+    });
     this.registerProvider(browserSpeechProvider);
     this.registerProvider(osNativeSTTProvider);
     this.registerProvider(elevenLabsSTTProvider);
@@ -132,6 +136,27 @@ export class VoiceToTextService {
         fn(result);
       } catch (err) {
         console.debug("[VoiceToTextService] Listener error:", err);
+      }
+    });
+  }
+
+  /**
+   * Subscribes to low-latency speech-activity notifications emitted by providers
+   * (used by MicManager to coordinate volume ducking via its PlaybackCoordinator port).
+   */
+  public onSpeechActivity(callback: () => void): () => void {
+    this.onSpeechActivityListeners.add(callback);
+    return () => {
+      this.onSpeechActivityListeners.delete(callback);
+    };
+  }
+
+  public broadcastSpeechActivity(): void {
+    this.onSpeechActivityListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch (err) {
+        console.debug("[VoiceToTextService] Speech activity listener error:", err);
       }
     });
   }

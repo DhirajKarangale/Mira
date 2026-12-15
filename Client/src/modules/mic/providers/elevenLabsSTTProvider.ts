@@ -8,8 +8,7 @@
  */
 
 import { useVoiceStore } from "@/store/useVoiceStore";
-import { isKeyRotationError } from "@/modules/voice/elevenlabsClient";
-import { keyQuotaManager } from "@/modules/voice/keyQuotaManager";
+import { isKeyRotationError, keyQuotaManager } from "@/lib/elevenlabsKeys";
 import type {
   IVoiceToTextProvider,
   VoiceToTextResult,

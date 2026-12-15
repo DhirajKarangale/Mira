@@ -13,6 +13,7 @@ import { useGlobalChatSync } from "@/hooks/useGlobalChatSync";
 import { useVoiceSync } from "@/hooks/useVoiceSync";
 import { useMicSync } from "@/modules/mic";
 import { chatVoiceBridge, VoicePlaybackOverlay } from "@/modules/voice";
+import { attachSpeechCoordinator } from "@/lib/speechCoordinator";
 
 function ActivityRedirect() {
   const { "*": rest } = useParams();
@@ -45,6 +46,10 @@ export function App() {
   useGlobalChatSync();
   useVoiceSync();
   useMicSync();
+
+  useEffect(() => {
+    return attachSpeechCoordinator();
+  }, []);
 
   useEffect(() => {
     chatVoiceBridge.handleRouteChange(location.pathname);

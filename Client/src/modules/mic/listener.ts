@@ -9,7 +9,6 @@ import type {
   MicError,
   MicListenerOptions,
 } from "./types";
-import { audioPlayer } from "@/modules/voice/audioPlayer";
 
 export type AudioChunkCallback = (chunk: AudioCaptureChunk) => void;
 export type SilenceCallback = (silenceDurationMs: number) => void;
@@ -302,10 +301,6 @@ export class MicListener {
         this.lastSpeechTime = now;
 
         if (wasSilentBefore) {
-          // If MIRA voice playback is currently active, duck volume so user's speech is heard clearly
-          if (audioPlayer.isPlaying) {
-            audioPlayer.duckVolume(0.15);
-          }
           this.onSpeechStartCb?.();
         }
 
@@ -317,11 +312,6 @@ export class MicListener {
         // Silence in this frame
         this.isSpeakingNow = false;
         const silenceDurationMs = now - this.lastSpeechTime;
-
-        // If voice was ducked and user pauses speaking for > 1.8s, restore volume
-        if (audioPlayer.isDucked && silenceDurationMs >= 1800) {
-          audioPlayer.restoreVolume();
-        }
 
         // If speech was captured in current segment and a natural pause (>= 600ms) occurs,
         // or elapsed segment is over 2 seconds: flush segment cleanly at the pause!
@@ -391,10 +381,6 @@ export class MicListener {
         });
       } catch {}
       this.stream = null;
-    }
-
-    if (audioPlayer.isDucked) {
-      audioPlayer.restoreVolume();
     }
 
     this.recordedBlobs = [];

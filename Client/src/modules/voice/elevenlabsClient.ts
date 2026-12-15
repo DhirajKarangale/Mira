@@ -1,6 +1,8 @@
 import { useVoiceStore } from "@/store/useVoiceStore";
-import { keyQuotaManager } from "./keyQuotaManager";
-import type { KeyRotationCheckResult, ChunkGenerationOptions } from "./types";
+import { keyQuotaManager, isKeyRotationError } from "@/lib/elevenlabsKeys";
+import type { ChunkGenerationOptions } from "./types";
+
+export { isKeyRotationError };
 
 export interface PremadeVoice {
   id: string;
@@ -70,84 +72,6 @@ export const AVAILABLE_MODELS: VoiceModelOption[] = [
 
 export const DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"; // Rachel (Iconic premade female voice)
 export const DEFAULT_MODEL_ID = "eleven_flash_v2_5"; // Ultra-low latency conversational model
-
-/**
- * Reusable error-detection function that identifies:
- * - Authentication errors (HTTP 401)
- * - Expired, invalid, or blocked API keys
- * - Exhausted quotas and usage-limit errors (HTTP 429, 402)
- *
- * Returns `shouldRotate: false` for unrelated errors (network failures, malformed requests, invalid text,
- * or voice library restrictions that require a paid plan rather than a new key).
- */
-export function isKeyRotationError(
-  statusCode: number,
-  errorData?: unknown
-): KeyRotationCheckResult {
-  // 1. Authentication or forbidden failure (invalid, revoked, expired, or forbidden key)
-  if (statusCode === 401 || statusCode === 403) {
-    return {
-      shouldRotate: true,
-      reason: `Authentication or access error (HTTP ${statusCode}): invalid, missing, expired, or blocked API key`,
-    };
-  }
-
-  // 2. Quota exhaustion / payment required for account credits or plan tier
-  if (statusCode === 402) {
-    return {
-      shouldRotate: true,
-      reason: "Usage quota exhausted / payment required (HTTP 402)",
-    };
-  }
-
-  // 3. Rate limiting / concurrency or monthly quota exceeded
-  if (statusCode === 429) {
-    return {
-      shouldRotate: true,
-      reason: "Rate limit / quota exceeded (HTTP 429)",
-    };
-  }
-
-  // 4. Inspect detailed error messages inside response payload if available
-  if (errorData) {
-    const errorStr = (
-      typeof errorData === "string" ? errorData : JSON.stringify(errorData)
-    ).toLowerCase();
-
-    const quotaKeywords = [
-      "quota_exceeded",
-      "quota exceeded",
-      "insufficient_quota",
-      "credits_exceeded",
-      "out of credits",
-      "limit reached",
-      "usage limit",
-      "invalid_api_key",
-      "api_key_invalid",
-      "key_revoked",
-      "expired",
-      "unauthorized",
-      "disabled",
-      "account_disabled",
-      "detected_unusual_activity",
-      "blocked_key",
-      "exceeds your quota",
-      "character limit",
-    ];
-
-    for (const kw of quotaKeywords) {
-      if (errorStr.includes(kw)) {
-        return {
-          shouldRotate: true,
-          reason: `Quota or key status error in payload: "${kw}"`,
-        };
-      }
-    }
-  }
-
-  // Do not rotate for network errors, 400 bad request, 422 unprocessable, 500 server errors
-  return { shouldRotate: false };
-}
 
 /**
  * Checks whether a given string corresponds to a known ElevenLabs model identifier.

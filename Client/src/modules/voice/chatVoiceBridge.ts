@@ -1,5 +1,6 @@
 import { canPlayVoice } from "./eligibility";
 import { voiceQueueManager } from "./voiceQueueManager";
+import { audioPlayer } from "./audioPlayer";
 import { useVoiceStore } from "@/store/useVoiceStore";
 
 class ChatVoiceBridge {
@@ -19,7 +20,14 @@ class ChatVoiceBridge {
     if (this.isSubscribedToStore) return;
     this.isSubscribedToStore = true;
 
+    audioPlayer.setVolume(useVoiceStore.getState().volume);
+
     useVoiceStore.subscribe((state, prevState) => {
+      // Sync playback volume changes from store to the TTS audio player
+      if (state.volume !== prevState.volume) {
+        audioPlayer.setVolume(state.volume);
+      }
+
       // If master voice is turned off, immediately stop all queued and playing audio
       if (prevState.voiceEnableMaster && !state.voiceEnableMaster) {
         voiceQueueManager.stopAll();

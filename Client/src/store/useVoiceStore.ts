@@ -3,7 +3,6 @@ import {
   voiceService,
   type VoiceConfigUpdateRequest,
 } from "@/services";
-import { audioPlayer } from "@/modules/voice/audioPlayer";
 
 
 export interface VoiceState {
@@ -304,7 +303,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   },
 
   /**
-   * Sets playback volume (0.0 to 2.0) and updates the audio player.
+   * Sets playback volume (0.0 to 2.0). Playback engines subscribe to this value.
    * Supports both decimal multipliers (0.0 to 2.0) and percentages (0 to 200).
    */
   setVolume: (volume: number) => {
@@ -312,7 +311,6 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
     const normalized = raw > 2.0 ? raw / 100 : raw;
     const clamped = Math.max(0, Math.min(2.0, normalized));
     set({ volume: clamped });
-    audioPlayer.setVolume(clamped);
   },
 
   /**
@@ -320,7 +318,6 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
    */
   maximizeVolume: () => {
     set({ volume: 1.0 });
-    audioPlayer.maximizeVolume();
   },
 
   /**
@@ -329,7 +326,6 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   superBoostVolume: (level = 1.5) => {
     const clamped = Math.max(0, Math.min(2.0, level));
     set({ volume: clamped });
-    audioPlayer.superBoostVolume(clamped);
   },
 }));
 

@@ -55,10 +55,7 @@ export interface VoiceQueueSnapshot {
   totalInQueue: number;
 }
 
-export interface KeyRotationCheckResult {
-  shouldRotate: boolean;
-  reason?: string;
-}
+export type { KeyRotationCheckResult } from "@/lib/elevenlabsKeys";
 
 export interface ChunkGenerationOptions {
   voiceId?: string;

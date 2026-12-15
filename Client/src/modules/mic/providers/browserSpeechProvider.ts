@@ -15,7 +15,6 @@ import type {
   VoiceToTextCallback,
   VoiceToTextErrorCallback,
 } from "./types";
-import { audioPlayer } from "@/modules/voice/audioPlayer";
 
 export class BrowserSpeechProvider implements IVoiceToTextProvider {
   public readonly id = "browser_speech";
@@ -27,6 +26,11 @@ export class BrowserSpeechProvider implements IVoiceToTextProvider {
   private isRunning = false;
   private onTextCallback: VoiceToTextCallback | null = null;
   private onErrorCallback: VoiceToTextErrorCallback | null = null;
+  private onSpeechActivityCallback: (() => void) | null = null;
+
+  public setOnSpeechActivity(cb: (() => void) | null): void {
+    this.onSpeechActivityCallback = cb;
+  }
 
   public isSupported(): boolean {
     if (typeof window === "undefined") return false;
@@ -74,15 +78,11 @@ export class BrowserSpeechProvider implements IVoiceToTextProvider {
       };
 
       this.recognition.onspeechstart = () => {
-        if (audioPlayer.isPlaying) {
-          audioPlayer.duckVolume(0.15);
-        }
+        this.onSpeechActivityCallback?.();
       };
 
       this.recognition.onsoundstart = () => {
-        if (audioPlayer.isPlaying) {
-          audioPlayer.duckVolume(0.15);
-        }
+        this.onSpeechActivityCallback?.();
       };
 
       this.recognition.onresult = (event: any) => {

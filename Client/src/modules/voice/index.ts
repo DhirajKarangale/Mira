@@ -1,8 +1,8 @@
 /**
- * Dedicated Voice & Microphone Submodule
- * Manages microphone capture, wake-word controls, ElevenLabs text-to-speech,
- * automatic API key rotation, sentence chunking, IndexedDB local audio caching,
- * and a centralized queued playback manager with route/chat integration.
+ * Dedicated Text-to-Speech (TTS) & Playback Module (voice)
+ * Independent from the Speech-to-Text module (modules/mic).
+ * Handles ElevenLabs text-to-speech synthesis, sentence chunking,
+ * IndexedDB local audio caching, queued playback, and chat response bridging.
  */
 
 import { voiceQueueManager } from "./voiceQueueManager";
