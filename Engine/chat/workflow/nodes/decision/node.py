@@ -40,14 +40,21 @@ def decision_node(state: AgentState) -> Dict[str, Any]:
 
         forecast_days = None
         weather_location = None
+        activity_search_query = None
+        activity_app_name = None
         if target_route == "weather":
             from ...weather_tool import parse_forecast_days_from_query, parse_location_from_query
             forecast_days = parse_forecast_days_from_query(user_query, default=1)
             weather_location = parse_location_from_query(user_query)
+        elif target_route == "user_activity":
+            from ..user_activity.query_parser import extract_activity_params_fast
+            act_fast = extract_activity_params_fast(user_query)
+            activity_search_query = act_fast.get("search_query")
+            activity_app_name = act_fast.get("app_name")
 
         tool_params = {
-            "search_query": None,
-            "app_name": None,
+            "search_query": activity_search_query,
+            "app_name": activity_app_name,
             "time_expression": user_query,
             "forecast_days": forecast_days,
             "location": weather_location,

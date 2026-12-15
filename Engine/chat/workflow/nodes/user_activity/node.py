@@ -11,7 +11,7 @@ from ...timezone_helper import parse_time_expression, resolve_user_timezone
 from .formatter import _formulate_activity_response
 from .kb_discovery import _find_relevant_knowledge_bases
 from .qdrant_search import _search_across_knowledge_bases
-from .query_parser import _understand_activity_query
+from .query_parser import _understand_activity_query, extract_activity_params_fast
 
 
 def user_activity_node(state: AgentState) -> Dict[str, Any]:
@@ -41,13 +41,22 @@ def user_activity_node(state: AgentState) -> Dict[str, Any]:
         search_query = plan.get("search_query")
         app_filter = plan.get("app_name")
         raw_time_expr = plan.get("time_expression")
+        # If decision fast-path left search_query and app_name empty, enrich deterministically at 0ms
+        if search_query is None and not app_filter:
+            fast_extracted = extract_activity_params_fast(state.get("resolved_query") or user_query)
+            search_query = fast_extracted.get("search_query")
+            app_filter = fast_extracted.get("app_name")
         log(f"[UserActivityNode] Using pre-planned retrieval parameters (detail={detail_level}): app={app_filter}, time='{raw_time_expr}', query='{search_query}'")
     else:
-        # Fallback to query understanding LLM call if invoked directly without decision node planning
+        # Fallback to fast extraction + query understanding LLM call if invoked directly without decision node planning
         query_params = _understand_activity_query(user_query, chat_history, now_in_tz, user_tz)
-        search_query = query_params.get("search_query") or user_query
+        search_query = query_params.get("search_query")
         app_filter = query_params.get("app_name")
         raw_time_expr = query_params.get("time_expression") or user_query
+        if search_query is None and not app_filter:
+            fast_extracted = extract_activity_params_fast(user_query)
+            search_query = fast_extracted.get("search_query")
+            app_filter = fast_extracted.get("app_name")
 
     # If raw_time_expr is missing or empty on a follow-up, inherit from recent user turn in history
     if (not raw_time_expr or str(raw_time_expr).lower() in ("none", "null", "")) and chat_history:
@@ -87,9 +96,10 @@ def user_activity_node(state: AgentState) -> Dict[str, Any]:
             "final_response": activity_answer,
         }
 
-    # Step 4D: Vector search on summarized_text + payload filters
+    # Step 4D: Hybrid vector + lexical search & multi-signal reranking
+    effective_query = state.get("resolved_query") or user_query
     query_limit = 1000 if (start_ts is not None or end_ts is not None) else 150
-    records = _search_across_knowledge_bases(
+    records, rerank_meta = _search_across_knowledge_bases(
         kb_dirs=kb_dirs,
         search_query=search_query,
         app_name=app_filter,
@@ -97,9 +107,13 @@ def user_activity_node(state: AgentState) -> Dict[str, Any]:
         end_ts=end_ts,
         user_tz=user_tz,
         limit=query_limit,
+        user_query=effective_query,
+        detail_level=detail_level,
+        enable_rerank=True,
+        return_meta=True,
     )
 
-    log(f"[UserActivityNode] Search retrieved {len(records)} relevant activity point(s).")
+    log(f"[UserActivityNode] Search retrieved {len(records)} relevant activity point(s) (reranked={rerank_meta.get('reranked')}, strategy={rerank_meta.get('strategy')}).")
 
     retrieved_context = {
         "found": len(records) > 0,
@@ -111,6 +125,7 @@ def user_activity_node(state: AgentState) -> Dict[str, Any]:
         "start_timestamp": start_ts,
         "end_timestamp": end_ts,
         "kbs_searched": [d.name for d in kb_dirs],
+        "reranking": rerank_meta,
         "message": "Activities successfully retrieved." if records else "No matching activity records found.",
     }
 
@@ -118,7 +133,6 @@ def user_activity_node(state: AgentState) -> Dict[str, Any]:
     if not records:
         activity_answer = f"No screen activities were recorded for {time_desc}."
     else:
-        effective_query = state.get("resolved_query") or user_query
         activity_answer = _formulate_activity_response(
             user_name=user_profile.get("user_name", "User"),
             user_query=effective_query,
