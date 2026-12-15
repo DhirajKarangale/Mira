@@ -25,12 +25,16 @@ def handle_config_op(query: str, user_profile: Optional[Dict[str, Any]] = None) 
 
     # 1. User Profile Update: e.g. "update my city to London" or "set my name to Alice"
     user_field_patterns = [
-        (r'\b(?:update|set|change)\s+my\s+name\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "user_name"),
-        (r'\b(?:update|set|change)\s+my\s+city\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "city"),
-        (r'\b(?:update|set|change)\s+my\s+state\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "state"),
-        (r'\b(?:update|set|change)\s+my\s+country\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "country"),
-        (r'\b(?:update|set|change)\s+my\s+role\s*(?:to|=)?\s*(.+)\b', "role"),
-        (r'\b(?:update|set|change)\s+my\s+notes\s*(?:to|=)?\s*(.+)\b', "notes"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+name\s*(?:to|=)?\s*([a-zA-Z\s\'-]+)\b', "user_name"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+email\s*(?:address)?\s*(?:to|=)?\s*([^\s,]+@[^\s,]+)\b', "email"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+(?:phone|mobile)(?:\s+number)?\s*(?:to|=)?\s*([\+\d\s().-]{7,20})\b', "phone_number"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+address\s*(?:to|=)?\s*(.+)\b', "address"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+(?:postal\s*code|postcode|pin\s*code|pincode|zip\s*code)\s*(?:to|=)?\s*([a-zA-Z0-9\s-]{2,20})\b', "postal_code"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+city\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "city"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+state\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "state"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+country\s*(?:to|=)?\s*([a-zA-Z\s]+)\b', "country"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+role\s*(?:to|=)?\s*(.+)\b', "role"),
+        (r'\b(?:update|set|change)\s+(?:my|user)\s+notes\s*(?:to|=)?\s*(.+)\b', "notes"),
     ]
 
     for pat, field in user_field_patterns:
@@ -38,6 +42,14 @@ def handle_config_op(query: str, user_profile: Optional[Dict[str, Any]] = None) 
         if m:
             val = m.group(1).strip()
             config_storage.update_configuration("user_details", {field: val})
+            try:
+                import requests
+                from config import VAULT_URL, get_service_url
+                v_url = VAULT_URL or get_service_url("vault")
+                if v_url:
+                    requests.post(f"{v_url.rstrip('/')}/user", json={field: val}, timeout=1.0)
+            except Exception:
+                pass
             CONFIG.get_user_profile(force_refresh=True)
             return f"✅ **User Profile Updated**: `{field}` set to **{val}**."
 
@@ -108,26 +120,52 @@ def handle_config_op(query: str, user_profile: Optional[Dict[str, Any]] = None) 
         return "\n".join(lines)
 
     # 6. Specific user profile field queries vs full profile
-    prof = config_storage.get_configuration("user_details") or user_profile or {}
-    if re.search(r'\b(what\s+is|tell\s+me)\s+(?:my\s+)?name\b', q_lower) or q_lower in ("my name", "what is my name"):
-        return f"Your name is **{prof.get('user_name', 'User')}**."
-    elif any(w in q_lower for w in ("my city", "my location", "where do i live", "my country", "my state", "where am i")):
-        loc_str = f"{prof.get('city', 'Not set')}, {prof.get('state', '')} {prof.get('country', '')}".strip(" ,")
+    prof = user_profile or {}
+    if not prof:
+        try:
+            from chat.workflow.tools.personal_data.client import fetch_fresh_user_profile
+            prof = fetch_fresh_user_profile(force_refresh=True)
+        except Exception:
+            prof = {}
+    if not prof:
+        prof = config_storage.get_configuration("user_details") or {}
+
+    if re.search(r'\b(what\s+is|tell\s+me)\s+(?:my|user)\s+name\b', q_lower) or q_lower in ("my name", "what is my name", "user name"):
+        return f"Your name is **{prof.get('user_name') or 'User'}**."
+    elif any(w in q_lower for w in ("my email", "user email")):
+        return f"Your email is **{prof.get('email') or 'Not set'}**."
+    elif any(w in q_lower for w in ("my phone", "user phone", "my mobile")):
+        return f"Your phone number is **{prof.get('phone_number') or 'Not set'}**."
+    elif any(w in q_lower for w in ("postal code", "pin code", "pincode", "zip code")):
+        return f"Your postal code is **{prof.get('postal_code') or 'Not set'}**."
+    elif any(w in q_lower for w in ("my city", "my location", "where do i live", "my country", "my state", "where am i", "user city", "user location")):
+        loc_str = ", ".join(str(prof.get(k)).strip() for k in ("city", "state", "country") if prof.get(k)) or "Not set"
         return f"Your location is set to **{loc_str}**."
-    elif "my role" in q_lower:
-        return f"Your role is set to **{prof.get('role', 'Not set')}**."
+    elif "my role" in q_lower or "user role" in q_lower:
+        return f"Your role is set to **{prof.get('role') or 'Not set'}**."
     elif any(w in q_lower for w in ("my notes", "user notes", "my instructions")):
-        return f"Your notes are: **{prof.get('notes', 'None')}**."
+        return f"Your notes are: **{prof.get('notes') or 'None'}**."
 
     # Default: View User Profile
+    loc_str = ", ".join(str(prof.get(k)).strip() for k in ("city", "state", "country") if prof.get(k)) or "Not set"
+    coords_str = (
+        f"{prof.get('latitude')}, {prof.get('longitude')}"
+        if prof.get("latitude") is not None and prof.get("longitude") is not None
+        else "Not set"
+    )
     lines = [
         "### 👤 MIRA User Profile & Identity",
         "",
-        f"- **Name**: **{prof.get('user_name', 'User')}**",
-        f"- **Location**: {prof.get('city', 'Not set')}, {prof.get('state', '')} {prof.get('country', '')}".strip(" ,"),
-        f"- **Role**: {prof.get('role', 'Not set')}",
-        f"- **Timezone**: {prof.get('timezone', 'Asia/Kolkata')}",
-        f"- **Notes & Instructions**: {prof.get('notes', 'None')}",
+        f"- **Name**: **{prof.get('user_name') or 'User'}**",
+        f"- **Email**: {prof.get('email') or 'Not set'}",
+        f"- **Phone Number**: {prof.get('phone_number') or 'Not set'}",
+        f"- **Address**: {prof.get('address') or 'Not set'}",
+        f"- **Location**: {loc_str}",
+        f"- **Postal / PIN Code**: {prof.get('postal_code') or 'Not set'}",
+        f"- **Coordinates**: {coords_str}",
+        f"- **Role**: {prof.get('role') or 'Not set'}",
+        f"- **Timezone**: {prof.get('timezone') or 'Asia/Kolkata'}",
+        f"- **Notes & Instructions**: {prof.get('notes') or 'None'}",
     ]
     return "\n".join(lines)
 

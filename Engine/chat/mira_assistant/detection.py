@@ -305,7 +305,7 @@ def detect_mira_query(
     op_info = is_mira_operational_query(query, chat_history=chat_history)
     is_operational = op_info is not None
 
-    # Rule 0.5: If it is NOT an operational query, don't intercept weather or news
+    # Rule 0.5: If it is NOT an operational query, don't intercept weather, news, personal data, or location API queries
     if not is_operational:
         is_weather = any(w in q for w in ("weather", "forecast", "is it raining", "will it rain", "temperature", "how hot is it", "how cold is it"))
         if is_weather:
@@ -313,6 +313,13 @@ def detect_mira_query(
         is_news = any(n in q for n in ("top headlines", "latest news", "breaking news", "tech news", "sports news", "business news", "world news", "current headlines")) or re.search(r'\b(news\s+in|news\s+about|today\'s\s+news)\b', q)
         if is_news:
             return None
+        try:
+            from ..workflow.tools.personal_data.parsers import is_personal_data_query
+            from ..workflow.tools.location.parsers import is_location_api_query
+            if is_personal_data_query(query) or is_location_api_query(query):
+                return None
+        except Exception:
+            pass
 
     # Rule 1: Explicit MIRA mention where MIRA is the subject (not just a greeting like 'Hey Mira')
     has_mira_word = is_query_about_mira(query)

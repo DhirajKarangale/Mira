@@ -35,8 +35,27 @@ AVAILABLE_ROUTES = {
         "country-specific news, location/city news, category news (technology, business, sports, entertainment, health, science, world, politics), "
         "specific news topics, tags, or news from date ranges."
     ),
+    "personal_data": (
+        "User is asking directly about their stored personal information in MIRA Vault "
+        "(their name, email, phone number, address, city, state, country, postal/PIN/ZIP code, "
+        "latitude/longitude coordinates, timezone, role, or notes)."
+    ),
+    "location": (
+        "User is asking to look up geographic locations, coordinates (latitude/longitude), "
+        "reverse-geocode coordinates into an address, search postal/PIN/ZIP codes, "
+        "find place timezones/elevations, or calculate distance between places (including from their own saved location)."
+    ),
 }
 
 # Active routes supported in current deployment
-ACTIVE_ROUTE_TARGETS = {"user_activity", "history_answer", "general_llm", "weather", "news", "mira_assistant"}
+ACTIVE_ROUTE_TARGETS = {
+    "user_activity",
+    "history_answer",
+    "general_llm",
+    "weather",
+    "news",
+    "personal_data",
+    "location",
+    "mira_assistant",
+}
 

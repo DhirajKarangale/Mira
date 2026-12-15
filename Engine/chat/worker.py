@@ -70,7 +70,7 @@ async def process_chat_job(job: Dict[str, Any], worker_id: int = 1) -> bool:
             history = []
 
         try:
-            user_profile = await asyncio.to_thread(get_user_profile)
+            user_profile = await asyncio.to_thread(get_user_profile, force_refresh=True)
         except Exception as e:
             log_error(f"[ChatWorker-{worker_id}] Failed to load profile: {e}")
             user_profile = {}

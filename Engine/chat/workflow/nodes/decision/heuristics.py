@@ -5,6 +5,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ....mira_assistant.detection import detect_mira_query
+from ...tools.location.parsers import is_location_api_query, parse_location_action_from_query
+from ...tools.personal_data.parsers import infer_requested_personal_fields, is_personal_data_query
 
 logger = logging.getLogger("mira.engine.chat.workflow.decision")
 
@@ -72,6 +74,29 @@ def _fast_route_heuristic(query: str, chat_history: List[Dict[str, Any]]) -> Opt
     # 5. Unambiguous personal activity query
     if is_activity_query:
         return "user_activity", "Fast heuristic: Personal activity query", {}
+
+    # 5.5. Unambiguous user personal data lookup (email, phone, address, postal code, coordinates, name, timezone)
+    if is_personal_data_query(query):
+        return (
+            "personal_data",
+            "Fast heuristic: Personal data lookup",
+            {
+                "needs_personal_data": True,
+                "personal_fields": infer_requested_personal_fields(query),
+            },
+        )
+
+    # 5.6. Unambiguous Location API query (geocoding, reverse geocoding, PIN/postal lookup, distance)
+    if is_location_api_query(query):
+        loc_plan = parse_location_action_from_query(query)
+        return (
+            "location",
+            f"Fast heuristic: Location API query ({loc_plan.get('action', 'search')})",
+            {
+                "needs_location_tool": True,
+                "location_plan": loc_plan,
+            },
+        )
 
     # 6. Unambiguous general technical / coding / comparison query
     coding_pattern = r'\b(write|create|implement|give me|show me|how to)\s+(a\s+)?([a-z]+\s+)?(python|javascript|typescript|c\+\+|java|go|rust|sql|html|css|code|function|script|algorithm|regex|query|program|implement|build)\b'
@@ -190,6 +215,14 @@ def _heuristic_fallback(query: str, chat_history: Optional[List[Dict[str, Any]]]
     for phrase in activity_phrases:
         if phrase in q:
             return "user_activity", f"Heuristic matched activity phrase '{phrase}'"
+
+    # 6.5. Personal data lookup fallback
+    if is_personal_data_query(query):
+        return "personal_data", "Heuristic matched user personal data query"
+
+    # 6.6. Location API lookup fallback
+    if is_location_api_query(query):
+        return "location", "Heuristic matched location API query"
 
     # 7. Time indicators with self-reference ('i', 'my', 'me')
     words = re.findall(r'\b\w+\b', q)

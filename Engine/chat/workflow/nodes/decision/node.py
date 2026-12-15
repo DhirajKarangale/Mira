@@ -90,16 +90,18 @@ Recent Conversation History:
 User Query: "{user_query}"
 
 Routes:
-- "mira_assistant": Questions or actions regarding MIRA (daily suggestions, viewing/refreshing/completing suggestions, API keys, configurations, user profile, Redis streams, databases, system health, architecture, code) or project modifications.
+- "mira_assistant": Questions or actions regarding MIRA (daily suggestions, viewing/refreshing/completing suggestions, API keys, configurations, Redis streams, databases, system health, architecture, code) or project modifications.
+- "personal_data": Direct questions about the user's own stored personal details in Vault (their name, email, phone number, address, city, state, country, postal/PIN/ZIP code, coordinates, timezone, role, notes).
+- "location": Queries needing live Location APIs (coordinates/lat-lon of a place, reverse geocoding coordinates to an address, postal/PIN/ZIP code lookup, place timezone/elevation, or distance between places including from the user's location).
 - "history_answer": Query answered directly from the conversation history above. ONLY use this when the conversation history ALREADY contains the complete answer (e.g. rephrasing, clarifying a specific fact already stated, summarizing prior text). DO NOT use this if the user is asking for more details, a detailed version, timestamps, full logs, or new information not explicitly present in the history text!
 - "user_activity": Questions about user's personal screen activity, apps used, daily progress, or work history (including requests for detailed versions, expanded timelines, or specific timeframes of past activity).
 - "weather": Weather conditions, forecasts, or temperature.
 - "news": Recent headlines or news articles.
-- "general_llm": General knowledge, coding, or chit-chat not requiring tools.
+- "general_llm": General knowledge, coding, writing, calculations, or chit-chat (can still invoke personal_data or location tools if needed).
 
 Return strictly a valid JSON object matching this schema:
 {{
-  "route": "mira_assistant" | "user_activity" | "history_answer" | "weather" | "news" | "general_llm",
+  "route": "mira_assistant" | "personal_data" | "location" | "user_activity" | "history_answer" | "weather" | "news" | "general_llm",
   "reasoning": "<brief 1-sentence explanation in English>",
   "is_follow_up": <true | false>,
   "can_answer_from_history": <true | false>, // MUST be false if user is asking for more details, a detailed version, or logs not already in history!
@@ -112,6 +114,17 @@ Return strictly a valid JSON object matching this schema:
     "forecast_days": <integer or null>,
     "location": "<string or null>",
     "intent": "<INFORMATIONAL or MODIFICATION>",
+    "needs_personal_data": <true | false>,
+    "needs_location_tool": <true | false>,
+    "personal_fields": ["<field names or 'all'>"],
+    "location_plan": {{
+      "action": "search" | "reverse_geocode" | "postal_lookup" | "distance" | "timezone" | "user_location" | null,
+      "query": "<string or null>",
+      "latitude": <number or null>,
+      "longitude": <number or null>,
+      "origin": "<string or null>",
+      "destination": "<string or null>"
+    }},
     "news_plan": {{
       "operation": "top_headlines" | "search",
       "q": "<string or null>",
@@ -141,6 +154,16 @@ All values must be in English. Output only the JSON object with no surrounding t
         parsed = _parse_decision_json(raw_response)
         if parsed and "route" in parsed:
             candidate_route = str(parsed["route"]).strip().lower()
+            route_aliases = {
+                "user_personal_data": "personal_data",
+                "user_details": "personal_data",
+                "personal_info": "personal_data",
+                "location_api": "location",
+                "location_lookup": "location",
+                "geocode": "location",
+                "geolocation": "location",
+            }
+            candidate_route = route_aliases.get(candidate_route, candidate_route)
             reasoning = parsed.get("reasoning", "Classified by LLM decision node")
             is_follow_up = bool(parsed.get("is_follow_up", False))
             can_answer_from_history = bool(parsed.get("can_answer_from_history", False))
@@ -212,6 +235,22 @@ All values must be in English. Output only the JSON object with no surrounding t
         except Exception:
             pass
 
+    personal_fields = retrieval_plan.get("personal_fields")
+    if route == "personal_data" and not personal_fields:
+        try:
+            from ...personal_data_tool import infer_requested_personal_fields
+            personal_fields = infer_requested_personal_fields(user_query)
+        except Exception:
+            personal_fields = None
+
+    location_plan = retrieval_plan.get("location_plan")
+    if route == "location" and (not isinstance(location_plan, dict) or not location_plan.get("action")):
+        try:
+            from ...location_tool import parse_location_action_from_query
+            location_plan = parse_location_action_from_query(user_query)
+        except Exception:
+            location_plan = None
+
     tool_params = {
         "search_query": retrieval_plan.get("search_query"),
         "app_name": retrieval_plan.get("app_name"),
@@ -219,6 +258,10 @@ All values must be in English. Output only the JSON object with no surrounding t
         "forecast_days": forecast_days,
         "location": weather_location,
         "news_plan": news_plan,
+        "personal_fields": personal_fields,
+        "location_plan": location_plan,
+        "needs_personal_data": bool(retrieval_plan.get("needs_personal_data", route == "personal_data")),
+        "needs_location_tool": bool(retrieval_plan.get("needs_location_tool", route == "location")),
         "detail_level": detail_level,
         "resolved_query": resolved_query,
         "is_follow_up": is_follow_up,

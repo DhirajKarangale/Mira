@@ -65,6 +65,29 @@ def geocode_location(location_name: str) -> Optional[Dict[str, Any]]:
                     }
         except Exception as e:
             log_error(f"[WeatherTool] Geocoding exception for candidate '{cand}': {e}")
+
+    # Fallback to multi-provider Location API (Photon OSM / India Post PIN / Nominatim)
+    try:
+        from ..location.client import search_locations
+
+        hits = search_locations(clean, count=1)
+        if hits:
+            h = hits[0]
+            name = h.get("city") or h.get("name") or clean
+            admin1 = h.get("admin1") or ""
+            country = h.get("country") or ""
+            display_parts = [p for p in (name, admin1, country) if p]
+            return {
+                "name": name,
+                "admin1": admin1,
+                "country": country,
+                "display_name": ", ".join(display_parts) if display_parts else (h.get("formatted_address") or name),
+                "latitude": float(h.get("latitude")),
+                "longitude": float(h.get("longitude")),
+                "timezone": h.get("timezone") or "auto",
+            }
+    except Exception as e:
+        logger.debug(f"[WeatherTool] Multi-provider location fallback notice for '{clean}': {e}")
     return None
 
 

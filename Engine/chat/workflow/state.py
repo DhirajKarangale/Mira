@@ -13,7 +13,7 @@ class AgentState(TypedDict, total=False):
     user_timezone: str
 
     # Routing, Intent & Retrieval Planning
-    next_node: str  # 'user_activity', 'history_answer', 'general_llm', or dynamic tool
+    next_node: str  # 'user_activity', 'history_answer', 'general_llm', 'personal_data', 'location', or dynamic tool
     decision_reasoning: str
     is_follow_up: bool
     can_answer_from_history: bool

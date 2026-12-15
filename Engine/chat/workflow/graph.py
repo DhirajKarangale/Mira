@@ -13,6 +13,8 @@ from .history_node import history_node
 from .synthesis_node import synthesis_node
 from .weather_tool import weather_forecast_node
 from .news_tool import news_node
+from .personal_data_tool import personal_data_node
+from .location_tool import location_node
 from .timezone_helper import resolve_user_timezone
 from ..mira_assistant import mira_assistant_node
 from vault_logger import log, log_error
@@ -20,13 +22,15 @@ from vault_logger import log, log_error
 logger = logging.getLogger("mira.engine.chat.workflow.graph")
 
 # Dynamic Tool Node Registry: maps tool name to node function
-# Additional tools (browser automation, weather, news, mira_assistant) can be registered dynamically
+# Additional tools (browser automation, weather, news, personal_data, location, mira_assistant) can be registered dynamically
 TOOL_REGISTRY: Dict[str, Callable[[AgentState], Dict[str, Any]]] = {
     "user_activity": user_activity_node,
     "history_answer": history_node,
     "general_llm": general_llm_node,
     "weather": weather_forecast_node,
     "news": news_node,
+    "personal_data": personal_data_node,
+    "location": location_node,
     "mira_assistant": mira_assistant_node,
 }
 
@@ -125,7 +129,7 @@ async def run_chat_workflow(
         chat_history = []
     if user_profile is None:
         from config import get_user_profile
-        user_profile = get_user_profile()
+        user_profile = get_user_profile(force_refresh=True)
 
     user_tz = resolve_user_timezone(user_profile)
 

@@ -214,7 +214,20 @@ class EngineMemoryConfig:
     def get_user_profile(self, force_refresh: bool = False) -> Dict[str, Any]:
         with self._lock:
             if not self.user_profile or force_refresh:
-                # 1. Direct Vault config_storage lookup (fastest & guaranteed latest committed SQLite data)
+                # 1. Vault HTTP API lookup (live authoritative profile when Vault service is online)
+                try:
+                    vault_url = VAULT_URL or get_service_url('vault')
+                    if vault_url:
+                        resp = requests.get(f"{vault_url.rstrip('/')}/user", timeout=1.0)
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            if isinstance(data, dict) and data:
+                                self.user_profile = data
+                                return dict(self.user_profile)
+                except Exception:
+                    pass
+
+                # 2. Direct Vault config_storage fallback (for standalone/offline runs)
                 try:
                     import sys
                     vault_dir = Path(__file__).resolve().parent.parent / 'Vault'
@@ -226,19 +239,6 @@ class EngineMemoryConfig:
                     if isinstance(u_cfg, dict) and u_cfg:
                         self.user_profile = u_cfg
                         return dict(self.user_profile)
-                except Exception:
-                    pass
-
-                # 2. Vault HTTP API fallback
-                try:
-                    vault_url = VAULT_URL or get_service_url('vault')
-                    if vault_url:
-                        resp = requests.get(f"{vault_url.rstrip('/')}/user", timeout=1.5)
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            if isinstance(data, dict) and data:
-                                self.user_profile = data
-                                return dict(self.user_profile)
                 except Exception:
                     pass
             return dict(self.user_profile)

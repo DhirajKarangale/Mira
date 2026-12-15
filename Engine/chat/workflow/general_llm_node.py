@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
-from .shared import format_chat_history_turns, format_user_location
-from .state import AgentState
-from llm import call_llm
+from typing import Any, Dict
+
 from vault_logger import log, log_error
+
+from .shared import format_user_location
+from .state import AgentState
+from .timezone_helper import resolve_user_timezone
+from .tool_calling import run_llm_with_tools
 
 logger = logging.getLogger("mira.engine.chat.workflow.general_llm")
 
@@ -13,43 +16,32 @@ logger = logging.getLogger("mira.engine.chat.workflow.general_llm")
 def general_llm_node(state: AgentState) -> Dict[str, Any]:
     """
     Step 3: General LLM Node.
-    Executes general-purpose LLM completions using the existing LLM implementation
-    and config.json ('general' work configuration, low temperature 0.0).
-    Includes relevant short-term chat history and user profile information.
-    Answers strictly what the user asked with natural, conversational, factual responses in English only.
+    Executes general-purpose LLM completions with on-demand access to:
+      - User Personal Data Tool (`get_user_personal_data`) when personal context is needed
+      - Location API Tool (`location_api`) when geocoding, reverse geocoding, postal/PIN lookup,
+        or distance calculations are needed.
+    Answers strictly what the user asked in English with factual accuracy.
     """
     user_query = state.get("user_query", "").strip()
     chat_history = state.get("chat_history", [])
-    user_profile = state.get("user_profile", {})
+    user_profile = state.get("user_profile", {}) or {}
     user_name = user_profile.get("user_name", "User")
+    user_tz = state.get("user_timezone") or str(resolve_user_timezone(user_profile))
     location_str = format_user_location(user_profile, default="Unknown")
+    tool_params = state.get("tool_parameters") or {}
 
     log(f"[GeneralLLMNode] Generating general response for user '{user_name}' (location: {location_str})")
 
-    # Format conversation history
-    history_text = format_chat_history_turns(
-        chat_history,
-        user_name=user_name,
-        current_query=user_query,
-        limit=10,
-        empty_fallback="No previous conversation in this session.",
-    )
-
-    system_preamble = (
-        f"You are MIRA.\n\n"
-        f"User: {user_name} (Location: {location_str})\n\n"
-        f"Conversation History:\n{history_text}\n\n"
-        f"User Query: {user_query}\n\n"
-        f"Instructions:\n"
-        f"1. Respond strictly to the user's query with a short, simple, and precise answer.\n"
-        f"2. Do not include extra information, unsolicited suggestions, or unrelated content.\n"
-        f"3. Strict Factual Accuracy: Be factually accurate and truthful. Never fabricate facts, citations, dates, statistics, API parameters, or imaginary code libraries. If you are uncertain or if information cannot be verified, state your uncertainty clearly rather than hallucinating.\n"
-        f"4. Respond strictly in English."
-    )
-
+    executed_tools = []
     try:
-        raw_response = call_llm(system_preamble, work="general")
-        answer = raw_response.strip()
+        answer, executed_tools = run_llm_with_tools(
+            user_query=user_query,
+            chat_history=chat_history,
+            user_profile=user_profile,
+            user_timezone=user_tz,
+            tool_hints=tool_params,
+        )
+        answer = (answer or "").strip()
     except Exception as e:
         log_error(f"[GeneralLLMNode] General LLM call failed: {e}")
         answer = (
@@ -59,6 +51,8 @@ def general_llm_node(state: AgentState) -> Dict[str, Any]:
 
     current_outputs = dict(state.get("node_outputs") or {})
     current_outputs["general_llm_response"] = answer
+    if executed_tools:
+        current_outputs["tool_calls"] = executed_tools
     current_outputs["executed_node"] = "general_llm"
 
     return {

@@ -35,6 +35,8 @@ def synthesis_node(state: AgentState) -> Dict[str, Any]:
     previous_answer = (
         state.get("final_response")
         or node_outputs.get("mira_assistant_response")
+        or node_outputs.get("personal_data_response")
+        or node_outputs.get("location_response")
         or node_outputs.get("news_response")
         or node_outputs.get("weather_response")
         or node_outputs.get("activity_response")
