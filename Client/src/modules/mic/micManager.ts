@@ -42,9 +42,14 @@ export class MicManager {
   private storeUnsubscribe: (() => void) | null = null;
   private isFinalizingCommand = false;
   private pendingSTTPromises = 0;
+  private sttQueue: Promise<void> = Promise.resolve();
   private lastSpeechTime = 0;
+  private lastTranscriptTime = 0;
   private silenceCheckTimer: ReturnType<typeof setInterval> | null = null;
   private lastStopToastTime = 0;
+  private readonly maxPendingWaitMs = 8500; // Matches osNativeSTTProvider HTTP timeout (8000ms) + buffer
+  private readonly postTranscriptGraceMs = 450;
+  private readonly idleWakeTimeoutMs = 15000; // Disarm if user says "Mira" alone and never speaks a command
 
   constructor(
     listener = micListener,
@@ -165,9 +170,14 @@ export class MicManager {
     });
 
     this.listener.setOnSpeechStart(() => {
+      this.lastSpeechTime = Date.now();
       if (this.state === "listening") {
-        console.log("[MicManager] Voice activity detected. Sending audio to local Faster-Whisper...");
+        console.log("[MicManager] Voice activity detected. Recording utterance...");
       }
+    });
+
+    this.listener.setOnSpeechActivity(() => {
+      this.lastSpeechTime = Date.now();
     });
 
     this.listener.setOnError((error: MicError) => {
@@ -216,6 +226,7 @@ export class MicManager {
     this.processor.clear();
     this.isFinalizingCommand = false;
     this.lastSpeechTime = Date.now();
+    this.lastTranscriptTime = 0;
     this.setState("listening");
 
     try {
@@ -260,36 +271,57 @@ export class MicManager {
   }
 
   /**
-   * Sends segmented audio chunks strictly to local Faster-Whisper via voiceToTextService.
+   * Serializes audio chunk transcription strictly through local Faster-Whisper so
+   * chunks are always processed in chronological order.
    */
-  private async handleAudioChunk(chunk: AudioCaptureChunk): Promise<void> {
-    const isCollecting = this.wakeWord.getIsCollecting();
-
-    if (!chunk.hasAudioEnergy && !isCollecting && chunk.peakRms < 1.0) {
+  private handleAudioChunk(chunk: AudioCaptureChunk): void {
+    if (!chunk.hasAudioEnergy) {
       return;
     }
 
+    const isCollecting = this.wakeWord.getIsCollecting();
     this.pendingSTTPromises++;
     if (this.state === "listening" && isCollecting) {
       this.setState("collecting_command");
     }
 
-    try {
-      const result: VoiceToTextResult = await voiceToTextService.transcribeAudioBlob(chunk.blob);
-      const text = (result.text || "").trim();
-      if (text) {
-        this.handleSpeechInput({
-          ...result,
-          text,
-          isFinal: true,
-        });
+    this.sttQueue = this.sttQueue
+      .then(async () => {
+        try {
+          const result: VoiceToTextResult = await voiceToTextService.transcribeAudioBlob(chunk.blob);
+          const text = (result.text || "").trim();
+          console.log(
+            `[MicManager] STT (${result.durationMs ?? 0}ms, ${result.provider}): "${text}"`
+          );
+          if (text) {
+            this.handleSpeechInput({
+              ...result,
+              text,
+              isFinal: true,
+            });
+          }
+        } catch (err: unknown) {
+          const errorMsg = (err as Error)?.message || "Local Faster-Whisper transcription failed.";
+          console.warn(`[MicManager] Local STT error: ${errorMsg}`);
+        } finally {
+          this.pendingSTTPromises = Math.max(0, this.pendingSTTPromises - 1);
+        }
+      })
+      .catch(() => {
+        this.pendingSTTPromises = Math.max(0, this.pendingSTTPromises - 1);
+      });
+  }
+
+  private getEffectiveSilenceMs(): number {
+    const now = Date.now();
+    const managerSilence = this.lastSpeechTime > 0 ? Math.max(0, now - this.lastSpeechTime) : 0;
+    if (this.listener.getIsListening()) {
+      if (this.listener.isCurrentlySpeaking() || this.listener.hasBufferedSpeech()) {
+        return 0;
       }
-    } catch (err: unknown) {
-      const errorMsg = (err as Error)?.message || "Local Faster-Whisper transcription failed.";
-      console.warn(`[MicManager] Local STT error: ${errorMsg}`);
-    } finally {
-      this.pendingSTTPromises--;
+      return Math.min(managerSilence, this.listener.getCurrentSilenceMs());
     }
+    return managerSilence;
   }
 
   /**
@@ -298,8 +330,6 @@ export class MicManager {
   public handleSpeechInput(result: VoiceToTextResult): void {
     const clean = (result.text || "").trim();
     if (!clean) return;
-
-    this.lastSpeechTime = Date.now();
 
     const candidates =
       result.alternatives && result.alternatives.length > 0
@@ -322,6 +352,7 @@ export class MicManager {
 
       this.wakeWord.reset();
       this.processor.clear();
+      this.lastTranscriptTime = 0;
       this.setState("listening");
 
       const now = Date.now();
@@ -346,6 +377,14 @@ export class MicManager {
         `[MicManager] Discarding speech (echo suppression: playing=${isVoicePlaying}, hangover=${isInEchoHangover}, isEcho=${isEcho}): "${clean}"`
       );
       return;
+    }
+
+    const now = Date.now();
+    this.lastTranscriptTime = now;
+    // Refresh lastSpeechTime only when live listener is not actively measuring speech
+    // (or when it was never set), so delayed HTTP responses don't distort acoustic silence.
+    if (!this.listener.getIsListening() || this.lastSpeechTime === 0) {
+      this.lastSpeechTime = now;
     }
 
     // 3. Wake Word Detection ("Mira")
@@ -379,23 +418,15 @@ export class MicManager {
       }
     } else if (result.isFinal) {
       const processed = this.wakeWord.processTranscription(clean);
-      const segmentToAdd = processed.commandPart || clean;
+      const segmentToAdd = processed.commandPart ?? "";
       if (segmentToAdd) {
         this.processor.addSegment(segmentToAdd);
         console.log(
           `[MicManager] Collected final segment: "${segmentToAdd}". Current command: "${this.processor.getRawText()}"`
         );
+      } else {
+        console.log(`[MicManager] Ignored repeated wake word without command: "${clean}"`);
       }
-    }
-
-    // 4. Fast-track finalization when a final command segment arrives
-    if (result.isFinal && this.wakeWord.getIsCollecting() && this.processor.hasContent()) {
-      setTimeout(() => {
-        const silence = Date.now() - this.lastSpeechTime;
-        if (silence >= 1200 && this.wakeWord.getIsCollecting() && !this.isFinalizingCommand) {
-          this.handleSilence(silence);
-        }
-      }, 1400);
     }
   }
 
@@ -407,15 +438,38 @@ export class MicManager {
       if (this.state !== "listening" && this.state !== "collecting_command") {
         return;
       }
-      const silenceDurationMs = Date.now() - this.lastSpeechTime;
+      const silenceDurationMs = this.getEffectiveSilenceMs();
 
       if (this.playback.isDucked() && silenceDurationMs >= 1800) {
         this.playback.restoreVolume();
       }
 
       if (this.wakeWord.getIsCollecting() && !this.isFinalizingCommand) {
-        if (this.processor.isSilenceTriggered(silenceDurationMs) && this.processor.hasContent()) {
-          this.handleSilence(silenceDurationMs);
+        if (this.listener.isCurrentlySpeaking() || this.listener.hasBufferedSpeech()) {
+          return;
+        }
+        if (this.pendingSTTPromises > 0) {
+          return;
+        }
+
+        if (this.processor.hasContent()) {
+          const transcriptAgeMs =
+            this.lastTranscriptTime > 0 ? Date.now() - this.lastTranscriptTime : silenceDurationMs;
+          if (
+            this.processor.isSilenceTriggered(silenceDurationMs) &&
+            transcriptAgeMs >= this.postTranscriptGraceMs
+          ) {
+            this.handleSilence(silenceDurationMs);
+          }
+        } else if (
+          this.wakeWord.getLastDetectedAt() > 0 &&
+          Date.now() - this.wakeWord.getLastDetectedAt() >= this.idleWakeTimeoutMs &&
+          silenceDurationMs >= this.idleWakeTimeoutMs
+        ) {
+          console.log("[MicManager] Wake word armed timeout elapsed with no command. Resetting.");
+          this.wakeWord.reset();
+          this.processor.clear();
+          this.setState("listening");
         }
       }
     }, 250);
@@ -432,19 +486,35 @@ export class MicManager {
     if (!this.wakeWord.getIsCollecting() || this.isFinalizingCommand) {
       return;
     }
+    if (this.listener.isCurrentlySpeaking() || this.listener.hasBufferedSpeech()) {
+      return;
+    }
 
-    if (this.processor.isSilenceTriggered(silenceDurationMs)) {
-      this.isFinalizingCommand = true;
+    const effectiveSilence = Math.min(silenceDurationMs, this.getEffectiveSilenceMs());
+    if (!this.processor.isSilenceTriggered(effectiveSilence)) {
+      return;
+    }
 
+    this.isFinalizingCommand = true;
+    try {
       if (this.pendingSTTPromises > 0) {
-        let waitAttempts = 0;
-        while (this.pendingSTTPromises > 0 && waitAttempts < 15) {
+        const deadline = Date.now() + this.maxPendingWaitMs;
+        while (this.pendingSTTPromises > 0 && Date.now() < deadline) {
           await new Promise((r) => setTimeout(r, 100));
-          waitAttempts++;
         }
       }
 
+      // If the user resumed speaking while waiting for STT, abort submission and keep collecting.
+      if (
+        this.listener.isCurrentlySpeaking() ||
+        this.listener.hasBufferedSpeech() ||
+        !this.processor.isSilenceTriggered(this.getEffectiveSilenceMs())
+      ) {
+        return;
+      }
+
       await this.finalizeAndSubmitCommand();
+    } finally {
       this.isFinalizingCommand = false;
     }
   }

@@ -109,7 +109,7 @@ async def transcribe_audio_file(file: UploadFile = File(...)):
             language=result.get("language", "en"),
             duration_ms=result.get("duration_ms", 0),
             words=result.get("words", []),
-            model=result.get("model", "faster-whisper-tiny.en"),
+            model=result.get("model", f"faster-whisper-{stt_service.model_size}"),
             success=True,
         )
     except Exception as e:

@@ -497,6 +497,12 @@ class VoiceQueueManager {
     ].includes(cleanIncoming);
     if (isStop) return false;
 
+    // Never suppress bare wake-word utterances just because Mira recently spoke its own name
+    const isBareWake = /^(?:hey\s+|hi\s+|hello\s+|ok\s+|okay\s+)?(?:mira|mirror|myra|meera|mera|mirra|miira|miera|mirah|meira|mayra|amira|ameera|neera|nira|mila|mita|mida|mara|mura|myrrh)$/.test(
+      cleanIncoming
+    );
+    if (isBareWake) return false;
+
     const incomingWords = cleanIncoming.split(/\s+/).filter(Boolean);
     if (incomingWords.length === 0) return false;
 
@@ -504,8 +510,12 @@ class VoiceQueueManager {
     this.lastSpokenTexts = this.lastSpokenTexts.filter((item) => item.timestamp > cutoff);
 
     for (const item of this.lastSpokenTexts) {
-      // 1. Direct substring match
-      if (item.text.includes(cleanIncoming)) {
+      // 1. Direct substring match only for multi-word phrases (3+ words or >=16 chars)
+      // so short user commands like "Mira" or "help me" aren't swallowed as echo.
+      if (
+        (incomingWords.length >= 3 || cleanIncoming.length >= 16) &&
+        item.text.includes(cleanIncoming)
+      ) {
         return true;
       }
 
@@ -519,14 +529,14 @@ class VoiceQueueManager {
         }
       }
 
-      // 3. Significant word overlap (>= 60% of incoming words are in spoken text)
-      if (incomingWords.length >= 2) {
+      // 3. Significant word overlap (>= 65% of incoming words for 4+ word phrases)
+      if (incomingWords.length >= 4) {
         const spokenWordSet = new Set(item.text.split(/\s+/).filter(Boolean));
         let matches = 0;
         for (const w of incomingWords) {
           if (spokenWordSet.has(w)) matches++;
         }
-        if (matches / incomingWords.length >= 0.6) {
+        if (matches / incomingWords.length >= 0.65) {
           return true;
         }
       }

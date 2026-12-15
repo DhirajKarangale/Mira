@@ -1,6 +1,6 @@
 /**
  * SentenceProcessor: Assembles transcription segments into a complete command.
- * - Monitors the 5-second silence period to determine completion.
+ * - Monitors the silence period (default 2.4 seconds of acoustic silence) to determine completion.
  * - Ignores standalone greetings (e.g. "Hi", "Hello", "Hey").
  * - Filters out incomplete fragments containing only two or three words (e.g. "and then", "so um", "it is").
  * - Accepts valid requests even if short (e.g. "Help me", "Stop", "Who are you?", "Hi, tell me about Python").
@@ -9,7 +9,7 @@
 
 import type { SentenceValidationResult, SentenceProcessorOptions } from "./types";
 
-export const DEFAULT_SILENCE_THRESHOLD_MS = 1800; // 1.8-second natural conversational pause
+export const DEFAULT_SILENCE_THRESHOLD_MS = 2400; // 2.4-second acoustic pause before submitting command
 
 const STOP_PATTERNS = [
   /\bstop\b/i,
@@ -57,10 +57,22 @@ const QUESTION_STARTERS = new Set([
   "which",
 ]);
 
+const IDLE_EXPLICIT_STOP_PATTERNS = [
+  /^(?:hey\s+|hi\s+|ok\s+|okay\s+)?(?:mira\s+)?(?:please\s+)?(?:stop|mute|quiet|quite|silence|shush|hush)$/,
+  /\bstop\s+talking\b/i,
+  /\bstop\s+speaking\b/i,
+  /\bstop\s+reading\b/i,
+  /\bshut\s*up\b/i,
+  /\bbe\s+quiet\b/i,
+  /\b(?:dont|don\s+t)\s+talk\b/i,
+  /\bmira\s+stop\b/i,
+];
+
 /**
  * Checks whether spoken text is an interrupt command to stop active voice playback.
- * Matches phrases like "stop", "quiet", "quite", "mute", "Mira stop", "please stop", "shut up", "be quiet", etc.
  * When isVoicePlaying is true, ANY speech containing a stop/mute/quiet keyword is treated as an immediate interrupt.
+ * When idle, only unambiguous playback-stop phrases match so commands like "Mira, pause the video" or
+ * "Mira, turn off dark mode" are not swallowed.
  */
 export function isVoiceStopCommand(text: string, isVoicePlaying = false): boolean {
   if (!text) return false;
@@ -75,29 +87,22 @@ export function isVoiceStopCommand(text: string, isVoicePlaying = false): boolea
 
   const words = clean.split(/\s+/).filter(Boolean);
 
-  // When voice is playing, single words like "top" (soft 'stop' with s clipped by noise suppression) count as stop
-  if (
-    isVoicePlaying &&
-    words.length === 1 &&
-    (words[0] === "top" || words[0] === "step" || words[0] === "stuff")
-  ) {
-    return true;
-  }
-
-  // Check if any stop keyword / pattern matches
-  const hasStopMatch = STOP_PATTERNS.some((pattern) => pattern.test(clean));
-  if (!hasStopMatch) return false;
-
-  // If voice is currently playing or queued, ANY match is immediately treated as interrupt!
   if (isVoicePlaying) {
-    return true;
+    // When voice is playing, single words like "top" (soft 'stop' with s clipped) count as stop
+    if (
+      words.length === 1 &&
+      (words[0] === "top" || words[0] === "step" || words[0] === "stuff")
+    ) {
+      return true;
+    }
+    return STOP_PATTERNS.some((pattern) => pattern.test(clean));
   }
 
-  // If idle / not playing, ensure it's a short command (<= 5 words) and not a question like "where is the bus stop"
+  // If idle / not playing, require explicit unambiguous stop phrase and ignore questions
   if (words.length > 5) return false;
   if (words.length > 0 && QUESTION_STARTERS.has(words[0])) return false;
 
-  return true;
+  return IDLE_EXPLICIT_STOP_PATTERNS.some((pattern) => pattern.test(clean));
 }
 
 const STANDALONE_GREETINGS = new Set([
@@ -276,9 +281,9 @@ export class SentenceProcessor {
         return;
       }
 
-      // 4. Substring of last segment or accumulated text:
-      // E.g., last was "can you tell me who is the CEO of Google" and new is "CEO of Google"
-      if (currentRawNorm && currentRawNorm.includes(trimmedNorm)) {
+      // 4. Substring of accumulated text (require 2+ words so legitimate repeated single words aren't dropped)
+      const trimmedWordCount = trimmedNorm.split(/\s+/).filter(Boolean).length;
+      if (trimmedWordCount >= 2 && currentRawNorm && currentRawNorm.includes(trimmedNorm)) {
         return;
       }
 
@@ -299,7 +304,14 @@ export class SentenceProcessor {
   }
 
   /**
-   * Checks whether the silence duration meets or exceeds the 5-second silence threshold.
+   * Returns the configured silence threshold in milliseconds.
+   */
+  public getSilenceThresholdMs(): number {
+    return this.options.silenceThresholdMs;
+  }
+
+  /**
+   * Checks whether the silence duration meets or exceeds the configured silence threshold.
    */
   public isSilenceTriggered(silenceDurationMs: number): boolean {
     return silenceDurationMs >= this.options.silenceThresholdMs;
@@ -324,6 +336,8 @@ export class SentenceProcessor {
   public validateAndFormatCommand(overrideText?: string): SentenceValidationResult {
     const rawText = (overrideText !== undefined ? overrideText : this.getRawText())
       .replace(/\[.*?\]/g, "")
+      .replace(/[\u2013\u2014]/g, "-")
+      .replace(/\u2026/g, "...")
       .replace(/\s+/g, " ")
       .trim();
 
@@ -340,9 +354,8 @@ export class SentenceProcessor {
     const words = rawText.split(/\s+/).filter(Boolean);
     const wordCount = words.length;
 
-    // 0. Strictly consider language as English only
-    // Reject text that contains characters outside standard English alphabet, digits, and common punctuation
-    if (/[^\x00-\x7F\u2018\u2019\u201C\u201D]/.test(rawText)) {
+    // 0. Strictly consider language as English (allow standard Latin accented loanwords & typography)
+    if (/[^\x00-\x7F\u00C0-\u024F\u2018\u2019\u201C\u201D]/.test(rawText)) {
       console.log(
         `[SentenceProcessor] Non-English text rejected as per English-only specification: "${rawText}"`
       );

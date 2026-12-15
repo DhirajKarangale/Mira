@@ -27,7 +27,79 @@ export const DEFAULT_WAKE_WORDS = [
   "mila",
   "mita",
   "mida",
+  "mara",
+  "mura",
+  "marah",
+  "mehra",
+  "meer",
+  "mir",
+  "myrrh",
+  "maria",
 ];
+
+// Multi-word splits Whisper occasionally emits for "Mira" (especially tiny.en).
+const SPLIT_WAKE_PATTERNS = [
+  /\b(?:(?:hey|hi|hello|ok|okay)\s+)?(me\s+ra|me\s+raw|me\s+rah|mi\s+ra|mi\s+raw|mi\s+rah)\b/i,
+];
+
+// Canonical targets for tightly constrained single-token fuzzy matching.
+const FUZZY_WAKE_TARGETS = ["mira", "myra", "mera"];
+
+// Common English words within edit distance 1 of a fuzzy target that shouldn't wake Mira.
+const FUZZY_STOPLIST = new Set([
+  "mere",
+  "more",
+  "mark",
+  "mary",
+  "make",
+  "many",
+  "mine",
+  "mind",
+  "milk",
+  "mild",
+  "mile",
+  "mini",
+  "mint",
+  "miss",
+  "mist",
+  "near",
+  "name",
+  "next",
+  "nine",
+  "nice",
+  "news",
+  "note",
+  "none",
+  "meta",
+  "mega",
+  "mesa",
+  "hero",
+  "zero",
+]);
+
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(
+        curr[j - 1] + 1,
+        prev[j] + 1,
+        prev[j - 1] + cost
+      );
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
 
 export class WakeWordDetector {
   private wakeWords: string[];
@@ -102,16 +174,9 @@ export class WakeWordDetector {
     }
 
     if (!this.isCollecting) {
-      // Build regex pattern matching any configured wake word with word boundaries
-      // Also matches optional conversational greeting prefixes like "hey mira", "hi mira", "hello mira", "ok mira"
-      const pattern = new RegExp(
-        `(?:\\b(?:hey|hi|hello|ok|okay)\\s+)?\\b(${this.wakeWords.map(escapeRegExp).join("|")})\\b`,
-        "i"
-      );
+      const matchInfo = this.findWakeWordMatch(trimmed);
 
-      const match = pattern.exec(trimmed);
-
-      if (!match) {
+      if (!matchInfo) {
         // Before detecting the wake word, ignore unrelated speech
         console.log(`[WakeWordDetector] Speech ignored (waiting for 'Mira'): "${trimmed}"`);
         return {
@@ -122,16 +187,15 @@ export class WakeWordDetector {
       }
 
       // Wake word detected!
-      const matchedWord = match[1];
+      const { matchedWord, endIndex } = matchInfo;
       this.isCollecting = true;
       this.detectedWakeWord = matchedWord;
       this.lastDetectedAt = Date.now();
 
       // Extract command portion that follows the wake word in this segment
-      // Also handle repeated wake words e.g. "Mira, Mira, what is Python?"
-      let commandPart = trimmed.substring(match.index + match[0].length).trim();
+      let commandPart = trimmed.substring(endIndex).trim();
 
-      // Clean leading punctuation, whitespace, or repeated wake words
+      // Clean leading possessive suffix, punctuation, whitespace, or repeated wake words
       commandPart = this.stripLeadingWakeWordsAndPunctuation(commandPart);
 
       console.log(
@@ -160,8 +224,54 @@ export class WakeWordDetector {
     };
   }
 
+  private findWakeWordMatch(text: string): { matchedWord: string; endIndex: number } | null {
+    // 1. Exact word-boundary match against configured wake words
+    const pattern = new RegExp(
+      `(?:\\b(?:hey|hi|hello|ok|okay)\\s+)?\\b(${this.wakeWords.map(escapeRegExp).join("|")})\\b`,
+      "i"
+    );
+    const match = pattern.exec(text);
+    if (match) {
+      return { matchedWord: match[1], endIndex: match.index + match[0].length };
+    }
+
+    // 2. Multi-word splits ("me ra", "mi raw", etc.)
+    for (const splitPattern of SPLIT_WAKE_PATTERNS) {
+      const splitMatch = splitPattern.exec(text);
+      if (splitMatch) {
+        return { matchedWord: splitMatch[1], endIndex: splitMatch.index + splitMatch[0].length };
+      }
+    }
+
+    // 3. Constrained fuzzy match (edit distance <= 1 for 4-5 char m*/n* tokens)
+    const tokenRegex = /\b([a-z]{4,5})\b/gi;
+    let tokenMatch: RegExpExecArray | null;
+    while ((tokenMatch = tokenRegex.exec(text)) !== null) {
+      const rawToken = tokenMatch[1];
+      const lowerToken = rawToken.toLowerCase();
+      if (FUZZY_STOPLIST.has(lowerToken)) {
+        continue;
+      }
+      if (!lowerToken.startsWith("m") && !lowerToken.startsWith("n")) {
+        continue;
+      }
+      const isClose = FUZZY_WAKE_TARGETS.some(
+        (target) => levenshteinDistance(lowerToken, target) <= 1
+      );
+      if (isClose) {
+        return {
+          matchedWord: rawToken,
+          endIndex: tokenMatch.index + rawToken.length,
+        };
+      }
+    }
+
+    return null;
+  }
+
   /**
-   * Removes any leading wake words (handling repeated wake words) and separator punctuation.
+   * Removes any leading wake words (handling repeated wake words), possessive 's,
+   * and separator punctuation.
    */
   private stripLeadingWakeWordsAndPunctuation(text: string): string {
     let result = text.trim();
@@ -170,8 +280,15 @@ export class WakeWordDetector {
     while (changed) {
       changed = false;
 
-      // 1. Strip leading punctuation: commas, periods, colons, dashes, question marks
-      const strippedPunct = result.replace(/^[,.:;!?-]+\s*/, "").trim();
+      // 0. Strip leading possessive suffix left from Whisper transcribing "Mira's ..."
+      const strippedPossessive = result.replace(/^['\u2019]s\b\s*/i, "").trim();
+      if (strippedPossessive !== result) {
+        result = strippedPossessive;
+        changed = true;
+      }
+
+      // 1. Strip leading punctuation (keep leading minus before digits like "-5")
+      const strippedPunct = result.replace(/^(?:[,.:;!?]+\s*|[\-\u2013\u2014]+(?:\s+|$))/, "").trim();
       if (strippedPunct !== result) {
         result = strippedPunct;
         changed = true;
@@ -189,6 +306,15 @@ export class WakeWordDetector {
         const regex = new RegExp(`^${escapeRegExp(w)}\\b`, "i");
         if (regex.test(result)) {
           result = result.replace(regex, "").trim();
+          changed = true;
+        }
+      }
+
+      // 4. Strip leading split wake-word phrases
+      for (const splitPattern of SPLIT_WAKE_PATTERNS) {
+        const leadingSplit = new RegExp(`^${splitPattern.source}`, "i");
+        if (leadingSplit.test(result)) {
+          result = result.replace(leadingSplit, "").trim();
           changed = true;
         }
       }

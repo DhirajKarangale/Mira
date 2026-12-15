@@ -87,36 +87,48 @@ export interface CommandSubmissionResult {
 
 export interface MicListenerOptions {
   /**
-   * Energy threshold (0-100) above which audio is considered active speech.
-   * Default: 12.
+   * Minimum energy threshold (0-100 scale, where rms * 100 = energy) above which
+   * audio can trigger speech onset in a quiet room. Automatically adapts upward
+   * above the measured ambient noise floor.
+   * Default: 1.0.
    */
   energyThreshold?: number;
 
   /**
-   * Timeslice duration for segmenting audio chunks in milliseconds.
-   * Default: 2000 (2 seconds).
+   * Maximum duration of a single utterance segment in milliseconds before a
+   * safe low-energy split occurs (prevents chopping mid-word every few seconds).
+   * Default: 18000 (18 seconds).
    */
   chunkIntervalMs?: number;
 
   /**
-   * Silence threshold in milliseconds to signify speech ended.
-   * Default: 10000 (10 seconds).
+   * End-of-utterance pause in milliseconds required to finalize and dispatch an
+   * audio segment to local Whisper.
+   * Default: 1200 (1.2 seconds).
    */
   silenceThresholdMs?: number;
+
+  /**
+   * Pre-roll buffer kept before speech onset in milliseconds so leading
+   * consonants (e.g. "M-" in "Mira") are not clipped.
+   * Default: 500.
+   */
+  preRollMs?: number;
 }
 
 export interface WakeWordOptions {
   /**
    * Supported wake words (case-insensitive).
-   * Default: ["mira", "myra", "meera", "mera"].
+   * Default: ["mira", "mirror", "myra", "meera", ...].
    */
   wakeWords?: string[];
 }
 
 export interface SentenceProcessorOptions {
   /**
-   * Silence duration in milliseconds indicating the user has finished speaking.
-   * Default: 10000 (10 seconds).
+   * Total acoustic silence duration in milliseconds indicating the user has
+   * finished speaking their complete command.
+   * Default: 2400 (2.4 seconds).
    */
   silenceThresholdMs?: number;
 
