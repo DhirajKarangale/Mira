@@ -606,7 +606,7 @@ def handle_api_key_op(
         if any(w in q_lower for w in ("elevenlabs", "eleven labs", "eleven_labs", "voice key", "voice keys")):
             vkeys = config_storage.get_voice_keys("elevenlabs").get("keys") or []
             vprev = f"`{_mask_key(vkeys[0])}`" if vkeys else "*No key set*"
-            status = "🟢 Active" if vkeys else "⚪ Standby (Browser TTS)"
+            status = "🟢 Active" if vkeys else "⚪ Standby (STT Fallback Only)"
             return f"**ElevenLabs Keys**: **{len(vkeys)}** configured (Preview: {vprev}, Status: {status})."
         elif "groq" in q_lower:
             gcfg = config_storage.get_ai_config("groq") or {}
@@ -672,7 +672,7 @@ def handle_api_key_op(
 
     vkeys = config_storage.get_voice_keys("elevenlabs").get("keys") or []
     vprev = f"`{_mask_key(vkeys[0])}`" if vkeys else "*No key set*"
-    lines.append(f"| **ElevenLabs** | {len(vkeys)} | - | {vprev} | {'🟢 Active' if vkeys else '⚪ Standby (Browser TTS)'} |")
+    lines.append(f"| **ElevenLabs** | {len(vkeys)} | - | {vprev} | {'🟢 Active' if vkeys else '⚪ Standby (STT Fallback Only)'} |")
 
     return "\n".join(lines)
 

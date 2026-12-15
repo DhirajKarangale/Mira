@@ -1,6 +1,6 @@
 import { canPlayVoice } from "./eligibility";
 import { cleanTextForSpeech, chunkText } from "./textProcessor";
-import { generateChunkAudio } from "./elevenlabsClient";
+import { synthesizeWav } from "./ttsClient";
 import { audioStorage } from "./audioStorage";
 import { audioPlayer } from "./audioPlayer";
 import { toast } from "@/components";
@@ -57,8 +57,8 @@ class VoiceQueueManager {
    * Submits text to the voice pipeline:
    * - Validates voice eligibility.
    * - Cleans text (removes emojis, icons, code blocks, noisy symbols).
-   * - Splits into natural sentence chunks respecting ElevenLabs limits.
-   * - Enqueues response and begins background chunk generation immediately.
+   * - Splits into natural sentence chunks.
+   * - Enqueues response and begins local Paradee (hf_alpha) chunk generation immediately.
    * - Starts playback as soon as the first chunk is ready.
    */
   async submitResponse(rawText: string, customId?: string): Promise<string | null> {
@@ -139,7 +139,11 @@ class VoiceQueueManager {
         this.notify();
 
         try {
-          const blob = await generateChunkAudio(chunk.text);
+          const blob = await synthesizeWav(chunk.text, {
+            speed: 1.0,
+            useCache: true,
+            signal: abortCtrl.signal,
+          });
           if (abortCtrl.signal.aborted || (response.state as ResponseState) === "cancelled") {
             break;
           }
@@ -159,7 +163,7 @@ class VoiceQueueManager {
             response.hasNotifiedError = true;
             try {
               toast.warning(
-                `ElevenLabs speech failed: ${msg}. Falling back to browser speech. Check your API key and Voice ID in Configurations.`,
+                `Local Paradee TTS (hf_alpha) failed: ${msg}. Ensure MIRA Engine is running.`,
                 { title: "Voice Synthesis Notice" }
               );
             } catch {
@@ -236,34 +240,8 @@ class VoiceQueueManager {
           break;
         }
 
-        // If chunk audio generation failed (e.g. ElevenLabs quota exhausted), fall back to browser Web Speech API
+        // Skip chunk if local Paradee TTS generation failed
         if (chunk.state === "failed" || !chunk.audioUrl) {
-          if (typeof window !== "undefined" && "speechSynthesis" in window) {
-            console.log(
-              `[VoiceQueueManager] ElevenLabs audio unavailable; using browser speech fallback for chunk #${
-                chunk.orderIndex + 1
-              }: "${chunk.text}"`
-            );
-            chunk.state = "playing";
-            this.notify();
-            try {
-              this.recordSpokenText(chunk.text);
-              await audioPlayer.speakBrowserText(chunk.text, signal);
-              chunk.state = "completed";
-              this.notify();
-              continue;
-            } catch (err: unknown) {
-              if (signal.aborted) break;
-              console.warn(
-                `[VoiceQueueManager] Browser speech fallback error for chunk #${
-                  chunk.orderIndex + 1
-                }:`,
-                err
-              );
-              chunk.state = "failed";
-              this.notify();
-            }
-          }
           continue;
         }
 

@@ -334,7 +334,8 @@ def retrieve_mira_context(
     elif any(w in q_lower for w in ("what are you", "who are you", "what is mira", "about mira", "define mira")):
         candidate_source_files.append("README.md")
     elif any(w in q_lower for w in voice_terms):
-        candidate_source_files.append("Client/src/modules/voice/elevenlabsClient.ts")
+        candidate_source_files.append("Engine/voice_tts/tts_engine.py")
+        candidate_source_files.append("Client/src/modules/voice/ttsClient.ts")
     elif "operator" in q_lower or "screen capture" in q_lower:
         candidate_source_files.append("Operator/README.md")
     elif "daily suggestion" in q_lower or "suggestions" in q_lower:

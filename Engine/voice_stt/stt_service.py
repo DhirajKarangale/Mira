@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import io
 import logging
-import tempfile
+import os
+import re
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Union
 import numpy as np
 
 try:
@@ -15,6 +16,7 @@ except ImportError:
     WhisperModel = None
 
 logger = logging.getLogger("mira.engine.voice_stt.service")
+
 
 class LocalSTTService:
     _instance: Optional[LocalSTTService] = None
@@ -44,16 +46,40 @@ class LocalSTTService:
 
         try:
             self._is_loading = True
-            logger.info(f"[LocalSTT] Loading faster-whisper '{self.model_size}' model on {self.device} ({self.compute_type})...")
-            start_t = time.time()
-            self.model = WhisperModel(
-                self.model_size,
-                device=self.device,
-                compute_type=self.compute_type,
-                cpu_threads=4,
+            logger.info(
+                f"[LocalSTT] Loading local faster-whisper '{self.model_size}' "
+                f"on {self.device} ({self.compute_type}, local_files_only=True)..."
             )
+            start_t = time.time()
+            try:
+                self.model = WhisperModel(
+                    self.model_size,
+                    device=self.device,
+                    compute_type=self.compute_type,
+                    cpu_threads=4,
+                    local_files_only=True,
+                )
+            except Exception as local_err:
+                if os.getenv("ALLOW_STT_DOWNLOAD", "0") == "1":
+                    logger.warning(
+                        f"[LocalSTT] Model not in local cache ({local_err}); "
+                        "ALLOW_STT_DOWNLOAD=1 set, downloading once..."
+                    )
+                    self.model = WhisperModel(
+                        self.model_size,
+                        device=self.device,
+                        compute_type=self.compute_type,
+                        cpu_threads=4,
+                        local_files_only=False,
+                    )
+                else:
+                    raise RuntimeError(
+                        f"faster-whisper '{self.model_size}' is not cached locally. "
+                        "Cache it once (or set ALLOW_STT_DOWNLOAD=1) for offline operation."
+                    ) from local_err
+
             elapsed = time.time() - start_t
-            logger.info(f"[LocalSTT] Model '{self.model_size}' loaded successfully in {elapsed:.2f}s.")
+            logger.info(f"[LocalSTT] Model '{self.model_size}' loaded offline in {elapsed:.2f}s.")
             return True
         except Exception as e:
             logger.error(f"[LocalSTT] Failed to load faster-whisper model: {e}", exc_info=True)
@@ -72,7 +98,7 @@ class LocalSTTService:
         vad_filter: bool = True,
     ) -> Dict[str, Any]:
         """
-        Transcribes audio from bytes, numpy float32 array, or file path.
+        Transcribes audio 100% locally from bytes, numpy float32 array, or file path.
         Returns dict with text, language, words, and duration_ms.
         """
         if not self.is_ready():
@@ -81,12 +107,7 @@ class LocalSTTService:
                 raise RuntimeError("Local STT model is not loaded or faster-whisper unavailable.")
 
         t_start = time.time()
-
-        # Handle raw bytes: write to in-memory BytesIO
-        if isinstance(audio_input, bytes):
-            audio_source = io.BytesIO(audio_input)
-        else:
-            audio_source = audio_input
+        audio_source = io.BytesIO(audio_input) if isinstance(audio_input, bytes) else audio_input
 
         try:
             segments, info = self.model.transcribe(
@@ -109,17 +130,14 @@ class LocalSTTService:
                             "word": w.word,
                             "start": w.start,
                             "end": w.end,
-                            "probability": getattr(w, "probability", 1.0)
+                            "probability": getattr(w, "probability", 1.0),
                         })
 
             full_text = " ".join(text_segments).strip()
-            # Clean brackets and whitespace
-            import re
             full_text = re.sub(r"\[.*?\]", "", full_text)
             full_text = re.sub(r"\s+", " ", full_text).strip()
 
             duration_ms = int((time.time() - t_start) * 1000)
-
             logger.info(
                 f"[LocalSTT] Transcribed ({duration_ms}ms, lang={info.language}): \"{full_text}\""
             )
@@ -135,5 +153,5 @@ class LocalSTTService:
             logger.error(f"[LocalSTT] Transcription failed: {e}", exc_info=True)
             raise
 
-stt_service = LocalSTTService.get_instance()
 
+stt_service = LocalSTTService.get_instance()

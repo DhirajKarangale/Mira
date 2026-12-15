@@ -17,6 +17,12 @@ from daily_suggestions import (
     get_daily_suggestions_status,
 )
 from voice_stt import voice_stt_router, initialize_voice_stt, stop_native_mic
+from voice_tts import (
+    voice_tts_router,
+    init_tts_state,
+    shutdown_tts_state,
+    get_tts_status,
+)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -25,6 +31,13 @@ async def lifespan(app: FastAPI):
         config.CONFIG.fetch_from_vault()
     except Exception as e:
         log_error(f'Startup configuration sync from Vault encountered an error: {e}')
+
+    # Load & warm up local offline Paradee hf_alpha TTS engine once before serving requests
+    try:
+        log("Initializing local Paradee TTS (hf_alpha)...")
+        init_tts_state(app)
+    except Exception as e:
+        log_error(f"Failed to initialize local Paradee TTS: {e}")
 
     # Start chat workers immediately so chat messages can be accepted and processed right away
     try:
@@ -74,6 +87,10 @@ async def lifespan(app: FastAPI):
         await stop_ocr_summarization()
     except Exception as e:
         log_error(f'Error stopping OCR Summarization module: {e}')
+    try:
+        shutdown_tts_state(app)
+    except Exception as e:
+        log_error(f'Error shutting down Paradee TTS engine: {e}')
 from fastapi.middleware.cors import CORSMiddleware
 app = FastAPI(title='MIRA Engine Service', description='LLM orchestration, model execution, provider fallback, and AI workflow coordination', version='1.0.0', lifespan=lifespan)
 app.add_middleware(
@@ -87,6 +104,7 @@ app.add_middleware(
 app.include_router(chat_router)
 app.include_router(daily_suggestions_router)
 app.include_router(voice_stt_router)
+app.include_router(voice_tts_router)
 
 
 
@@ -122,6 +140,7 @@ async def get_status():
         'embedding_model': embedding_status,
         'chat_workers': chat_status,
         'daily_suggestions': ds_status,
+        'voice_tts': get_tts_status(app),
     }
 
 @app.get('/embedding/status', status_code=status.HTTP_200_OK)

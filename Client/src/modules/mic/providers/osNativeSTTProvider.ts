@@ -1,13 +1,14 @@
 /**
- * OS Native Speech-to-Text Provider (Local On-Device Neural STT)
+ * OS Native Speech-to-Text Provider (100% Local On-Device Neural STT)
  *
- * Runs 100% locally on the host operating system via MIRA Engine (port 9007).
- * - Faster-Whisper (tiny.en) for high-speed neural transcription on CPU/GPU.
- * - Zero external API keys, zero quota usage, complete privacy.
+ * Runs strictly on the local host via MIRA Engine (Faster-Whisper tiny.en).
+ * - Zero external API keys, zero cloud calls, complete privacy.
+ * - Uses dynamic SERVICE_ENDPOINTS.engine resolution (no hardcoded ports).
  * - Strictly English language ("en").
- * - Also connects to host OS microphone event stream (ws://127.0.0.1:9007/voice/stt/events).
+ * - Connects to host OS microphone event stream (<engine>/voice/stt/events).
  */
 
+import { SERVICE_ENDPOINTS } from "@/lib/api";
 import type {
   IVoiceToTextProvider,
   VoiceToTextResult,
@@ -15,24 +16,48 @@ import type {
   VoiceToTextErrorCallback,
 } from "./types";
 
+function getEngineHttpBase(): string {
+  return (SERVICE_ENDPOINTS.engine || "http://127.0.0.1:9007").replace(/\/+$/, "");
+}
+
+function getEngineWsUrl(path: string): string {
+  const base = getEngineHttpBase();
+  try {
+    const url = new URL(base);
+    const protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    const host = url.hostname || "127.0.0.1";
+    const port = url.port || (url.protocol === "https:" ? "443" : "9007");
+    return `${protocol}//${host}:${port}${path}`;
+  } catch {
+    return `ws://127.0.0.1:9007${path}`;
+  }
+}
+
 export class OSNativeSTTProvider implements IVoiceToTextProvider {
   public readonly id = "os_native_stt";
   public readonly name = "OS Native Neural STT (Faster-Whisper)";
   public readonly description =
-    "On-device neural transcription running locally on MIRA Engine (port 9007) with zero API keys and 100% privacy.";
-
-  public static readonly TRANSCRIBE_ENDPOINT = "http://127.0.0.1:9007/voice/stt/transcribe";
-  public static readonly STATUS_ENDPOINT = "http://127.0.0.1:9007/voice/stt/status";
-  public static readonly WS_ENDPOINT = "ws://127.0.0.1:9007/voice/stt/events";
+    "100% local on-device neural transcription running on MIRA Engine (Faster-Whisper tiny.en) with zero cloud calls.";
 
   private isRunning = false;
   private ws: WebSocket | null = null;
   private onTextCallback: VoiceToTextCallback | null = null;
   private onErrorCallback: VoiceToTextErrorCallback | null = null;
-  private reconnectTimer: any = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public getTranscribeEndpoint(): string {
+    return `${getEngineHttpBase()}/voice/stt/transcribe`;
+  }
+
+  public getStatusEndpoint(): string {
+    return `${getEngineHttpBase()}/voice/stt/status`;
+  }
+
+  public getWebSocketEndpoint(): string {
+    return getEngineWsUrl("/voice/stt/events");
+  }
 
   public isSupported(): boolean {
-    // OS Native service is always supported on host machine via MIRA Engine
     return true;
   }
 
@@ -42,7 +67,7 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
 
   /**
    * Starts the OS Native STT provider.
-   * Connects to the host event WebSocket to receive hardware mic wake word & command detections.
+   * Connects to the local Engine event WebSocket to receive native mic wake word & command detections.
    */
   public async start(
     onText: VoiceToTextCallback,
@@ -55,7 +80,7 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
     this.isRunning = true;
 
     this.connectWebSocket();
-    console.log(`[OSNativeSTTProvider] Started and listening to local Engine (port 9007).`);
+    console.log(`[OSNativeSTTProvider] Started (local Engine: ${getEngineHttpBase()}).`);
   }
 
   /**
@@ -82,8 +107,8 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
   }
 
   /**
-   * Transcribes an audio Blob locally on-device using MIRA Engine.
-   * Strictly English only.
+   * Transcribes an audio Blob locally on-device using MIRA Engine (Faster-Whisper).
+   * Returns the result without re-emitting to onTextCallback to prevent double-handling.
    */
   public async transcribeBlob(audioBlob: Blob): Promise<VoiceToTextResult> {
     if (!audioBlob || audioBlob.size === 0) {
@@ -106,14 +131,14 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
     formData.append("file", audioBlob, `audio.${ext}`);
 
     try {
-      const res = await fetch(OSNativeSTTProvider.TRANSCRIBE_ENDPOINT, {
+      const res = await fetch(this.getTranscribeEndpoint(), {
         method: "POST",
         body: formData,
         signal: AbortSignal.timeout(8000),
       });
 
       if (!res.ok) {
-        throw new Error(`OS Native STT HTTP error ${res.status}: ${res.statusText}`);
+        throw new Error(`Local STT HTTP error ${res.status}: ${res.statusText}`);
       }
 
       const data = await res.json();
@@ -122,20 +147,14 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
         .replace(/\s+/g, " ")
         .trim();
 
-      const result: VoiceToTextResult = {
+      return {
         text,
         isFinal: true,
         provider: this.id,
-        language: "en", // Strictly English
+        language: "en",
         durationMs: data.duration_ms || 0,
         words: data.words || [],
       };
-
-      if (text && this.onTextCallback) {
-        this.onTextCallback(result);
-      }
-
-      return result;
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
       this.onErrorCallback?.(error);
@@ -144,13 +163,13 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
   }
 
   /**
-   * Connects to the host OS microphone event stream in MIRA Engine.
+   * Connects to the local host OS microphone event stream in MIRA Engine.
    */
   private connectWebSocket(): void {
     if (typeof window === "undefined" || !this.isRunning) return;
 
     try {
-      this.ws = new WebSocket(OSNativeSTTProvider.WS_ENDPOINT);
+      this.ws = new WebSocket(this.getWebSocketEndpoint());
 
       this.ws.onmessage = (event) => {
         try {
@@ -193,7 +212,7 @@ export class OSNativeSTTProvider implements IVoiceToTextProvider {
 
       this.ws.onerror = (e) => {
         console.debug("[OSNativeSTTProvider] WebSocket notice:", e);
-        this.onErrorCallback?.(new Error("Host STT WebSocket error."));
+        this.onErrorCallback?.(new Error("Local STT WebSocket error."));
         try {
           this.ws?.close();
         } catch {}

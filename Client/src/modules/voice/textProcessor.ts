@@ -70,8 +70,8 @@ export function cleanTextForSpeech(rawText: string): string {
     .replace(/\s+/g, " ")
     .trim();
 
-  // 13. Ensure text ends with proper closing sentence punctuation
-  if (text.length > 0 && !/[.!?]$/.test(text)) {
+  // 13. Ensure text ends with proper closing sentence punctuation (supports Hindi danda ।/॥)
+  if (text.length > 0 && !/[.!?।॥]$/.test(text)) {
     text += ".";
   }
 
@@ -79,9 +79,8 @@ export function cleanTextForSpeech(rawText: string): string {
 }
 
 /**
- * Splits text into meaningful sentences and paragraphs, respecting ElevenLabs input limits.
- * Default max chunk length is 280 characters to balance low TTFB (Time to First Byte)
- * and natural sentence cadence.
+ * Splits text into meaningful sentences and paragraphs for low-latency TTS synthesis.
+ * Default max chunk length is 280 characters to balance TTFA and natural sentence cadence.
  */
 export function chunkText(
   cleanText: string,
@@ -106,8 +105,8 @@ export function chunkText(
     ];
   }
 
-  // 1. Break text into candidate sentence segments using punctuation boundaries (. ! ? ;)
-  const sentencePattern = /([^.!?;\n]+[.!?;\n]+)/g;
+  // 1. Break text into candidate sentence segments using punctuation boundaries (. ! ? ; । ॥)
+  const sentencePattern = /([^.!?;।॥\n]+[.!?;।॥\n]+)/g;
   const rawSentences: string[] = [];
   let match: RegExpExecArray | null;
   let lastIndex = 0;

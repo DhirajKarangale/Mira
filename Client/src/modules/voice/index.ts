@@ -1,15 +1,15 @@
 /**
  * Dedicated Text-to-Speech (TTS) & Playback Module (voice)
  * Independent from the Speech-to-Text module (modules/mic).
- * Handles ElevenLabs text-to-speech synthesis, sentence chunking,
- * IndexedDB local audio caching, queued playback, and chat response bridging.
+ * Uses MIRA Engine's 100% local offline Paradee ONNX engine locked to voice `hf_alpha`
+ * (zero cloud API calls, zero API keys, zero browser SpeechSynthesis fallback).
  */
 
 import { voiceQueueManager } from "./voiceQueueManager";
 
 /**
  * High-level function that accepts text of any reasonable length
- * and manages the complete text-to-speech pipeline.
+ * and manages the complete local Paradee (hf_alpha) TTS pipeline.
  */
 export async function speakText(
   text: string,
@@ -23,30 +23,15 @@ export { canPlayVoice, isChatsRoute } from "./eligibility";
 export { cleanTextForSpeech, chunkText } from "./textProcessor";
 export { audioStorage } from "./audioStorage";
 export {
-  generateChunkAudio,
-  isKeyRotationError,
-  resolveVoiceAndModel,
-  serializeVoiceConfig,
-  isKnownModel,
-  resolveModelId,
-  resolveVoiceIdOrAlias,
-  PREMADE_VOICES,
-  AVAILABLE_MODELS,
-  DEFAULT_VOICE_ID,
-  DEFAULT_MODEL_ID,
-  type PremadeVoice,
-  type VoiceModelOption,
-} from "./elevenlabsClient";
-export {
-  keyQuotaManager,
-  ttsKeyManager,
-  KeyQuotaManager,
-  KNOWN_DEAD_KEYS,
-  KNOWN_EXHAUSTED_KEYS,
-  getKeyStatus,
-  type KeyQuotaInfo,
-  type SubscriptionCheckResult,
-} from "./keyQuotaManager";
+  synthesizeWav,
+  streamPcm,
+  getTTSHealth,
+  PARADEE_VOICE_ID,
+  PARADEE_LANGUAGE,
+  PARADEE_SAMPLE_RATE,
+  PARADEE_MODEL_NAME,
+  DEFAULT_TTS_SPEED,
+} from "./ttsClient";
 export { audioPlayer, AudioPlayer } from "./audioPlayer";
 export { voiceQueueManager } from "./voiceQueueManager";
 export { chatVoiceBridge } from "./chatVoiceBridge";
@@ -66,8 +51,9 @@ export type {
   QueuedChunk,
   QueuedVoiceResponse,
   VoiceQueueSnapshot,
-  KeyRotationCheckResult,
-  ChunkGenerationOptions,
+  ParadeeTTSOptions,
+  ParadeeCacheStats,
+  ParadeeTTSHealth,
 } from "./types";
 export type {
   VoiceKeysResponse,

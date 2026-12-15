@@ -1,5 +1,5 @@
 /**
- * Voice Submodule Types
+ * Text-to-Speech (Paradee hf_alpha) Submodule Types
  */
 
 export type ResponseState =
@@ -55,13 +55,26 @@ export interface VoiceQueueSnapshot {
   totalInQueue: number;
 }
 
-export type { KeyRotationCheckResult } from "@/lib/elevenlabsKeys";
-
-export interface ChunkGenerationOptions {
-  voiceId?: string;
-  modelId?: string;
-  stability?: number;
-  similarityBoost?: number;
-  useSpeakerBoost?: boolean;
+export interface ParadeeTTSOptions {
+  speed?: number;
+  useCache?: boolean;
+  signal?: AbortSignal;
 }
 
+export interface ParadeeCacheStats {
+  entries: number;
+  bytes: number;
+  max_bytes: number;
+  hits: number;
+  misses: number;
+  hit_rate: number;
+}
+
+export interface ParadeeTTSHealth {
+  status: string;
+  engine: string;
+  voice: string;
+  sample_rate: number;
+  timestamps_enabled: boolean;
+  cache: ParadeeCacheStats;
+}

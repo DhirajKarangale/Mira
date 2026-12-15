@@ -1,6 +1,6 @@
 /**
- * Type definitions for the dedicated Microphone (mic) submodule.
- * Covers listener, ElevenLabs speech-to-text, wake word detection,
+ * Type definitions for the dedicated 100% Local Microphone & STT (mic) submodule.
+ * Covers local listener, on-device Faster-Whisper speech-to-text, wake word detection,
  * sentence assembly/validation, chat routing, and orchestrator state.
  */
 

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from .stt_service import stt_service
@@ -18,17 +17,26 @@ class STTEventBroadcaster:
     def __init__(self):
         self.active_connections: List[WebSocket] = []
         self._listener_removed = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     def initialize(self):
         if self._listener_removed is None:
             self._listener_removed = native_mic.add_event_listener(self._on_mic_event)
 
     def _on_mic_event(self, event_data: Dict[str, Any]):
-        if not self.active_connections:
+        if not self.active_connections or self._loop is None or self._loop.is_closed():
             return
-        asyncio.create_task(self.broadcast(event_data))
+        try:
+            running_loop = asyncio.get_running_loop()
+            if running_loop is self._loop:
+                self._loop.create_task(self.broadcast(event_data))
+                return
+        except RuntimeError:
+            pass
+        asyncio.run_coroutine_threadsafe(self.broadcast(event_data), self._loop)
 
     async def connect(self, websocket: WebSocket):
+        self._loop = asyncio.get_running_loop()
         await websocket.accept()
         self.active_connections.append(websocket)
         logger.info(f"[STTEventBroadcaster] Client connected. Total: {len(self.active_connections)}")
@@ -81,8 +89,8 @@ async def get_stt_status():
 @router.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe_audio_file(file: UploadFile = File(...)):
     """
-    Transcribes an uploaded audio file/blob locally on-device via Faster-Whisper.
-    Zero external API calls, zero ElevenLabs quota consumption, 100% private.
+    Transcribes an uploaded audio file/blob 100% locally on-device via Faster-Whisper.
+    Zero external API calls, zero cloud egress, 100% offline.
     """
     try:
         audio_bytes = await file.read()

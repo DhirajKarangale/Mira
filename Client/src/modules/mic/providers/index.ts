@@ -1,30 +1,21 @@
 /**
- * Speech-to-Text Providers Module
+ * Speech-to-Text Providers Module (100% Local On-Device)
  *
- * Exports individual STT providers as dedicated, isolated scripts:
- * - OS Native STT: Local Faster-Whisper on-device neural transcription (port 9007).
- * - ElevenLabs STT: Cloud Scribe STT API with round-robin key rotation.
- * - Browser Web Speech: Zero-latency streaming SpeechRecognition.
+ * Built-in provider:
+ * - OS Native STT: Local Faster-Whisper (tiny.en) on MIRA Engine.
  *
- * Allows adding or removing STT providers easily in the future.
+ * Zero cloud STT providers, zero external API keys, zero browser cloud speech APIs.
  */
 
 export * from "./types";
 export * from "./osNativeSTTProvider";
-export * from "./elevenLabsSTTProvider";
-export * from "./browserSpeechProvider";
 
 import { osNativeSTTProvider } from "./osNativeSTTProvider";
-import { elevenLabsSTTProvider } from "./elevenLabsSTTProvider";
-import { browserSpeechProvider } from "./browserSpeechProvider";
 import type { IVoiceToTextProvider } from "./types";
 
 /**
- * Default registry of all available STT providers.
+ * Default registry of local STT providers.
  */
 export const DEFAULT_STT_PROVIDERS: IVoiceToTextProvider[] = [
-  browserSpeechProvider,
   osNativeSTTProvider,
-  elevenLabsSTTProvider,
 ];
-

@@ -117,11 +117,7 @@ export class AudioPlayer {
       !this.audioElement.paused &&
       !this.audioElement.ended &&
       this.audioElement.currentTime > 0;
-    const isSpeechSpeaking =
-      typeof window !== "undefined" &&
-      "speechSynthesis" in window &&
-      (window.speechSynthesis.speaking || window.speechSynthesis.pending);
-    return this.isPlayingAudio || Boolean(isElemPlaying) || Boolean(isSpeechSpeaking);
+    return this.isPlayingAudio || Boolean(isElemPlaying);
   }
 
   /**
@@ -338,101 +334,30 @@ export class AudioPlayer {
   }
 
   /**
-   * Speaks text using browser Web Speech API (fallback when ElevenLabs quotas are exhausted).
-   */
-  async speakBrowserText(text: string, signal?: AbortSignal): Promise<void> {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-      throw new Error("Speech synthesis is not supported in this environment.");
-    }
-
-    this.stop();
-    this.restoreVolume();
-
-    return new Promise<void>((resolve, reject) => {
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = "en-US";
-      utterance.rate = 1.0;
-      utterance.pitch = 1.0;
-      utterance.volume = Math.min(1.0, this.volumeLevel);
-
-      // Select high-quality natural English voice if available
-      try {
-        const voices = window.speechSynthesis.getVoices();
-        const preferredVoice =
-          voices.find(
-            (v) =>
-              v.lang.startsWith("en") &&
-              (v.name.includes("Natural") ||
-                v.name.includes("Google") ||
-                v.name.includes("Samantha") ||
-                v.name.includes("Jenny") ||
-                v.name.includes("Zira"))
-          ) || voices.find((v) => v.lang.startsWith("en"));
-
-        if (preferredVoice) {
-          utterance.voice = preferredVoice;
-        }
-      } catch {}
-
-      this.isPlayingAudio = true;
-
-      const onAbort = () => {
-        try {
-          window.speechSynthesis.cancel();
-        } catch {}
-        this.isPlayingAudio = false;
-        reject(new Error("Playback aborted"));
-      };
-
-      if (signal) {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-
-      utterance.onend = () => {
-        this.isPlayingAudio = false;
-        this.lastPlaybackEndTime = Date.now();
-        if (signal) signal.removeEventListener("abort", onAbort);
-        resolve();
-      };
-
-      utterance.onerror = (e) => {
-        this.isPlayingAudio = false;
-        if (signal) signal.removeEventListener("abort", onAbort);
-        if (e.error === "canceled" || e.error === "interrupted") {
-          resolve();
-        } else {
-          reject(new Error(`Speech synthesis error: ${e.error}`));
-        }
-      };
-
-      try {
-        window.speechSynthesis.speak(utterance);
-      } catch (err) {
-        this.isPlayingAudio = false;
-        reject(err);
-      }
-    });
-  }
-
-  /**
-   * Tests speech playback with a sample phrase using the specified voice & model.
-   * Attempts ElevenLabs first. If ElevenLabs keys fail, falls back to browser speech.
+   * Tests local Paradee (hf_alpha) speech playback with a sample phrase.
    */
   async testVoice(
-    sampleText = "Hello! I am MIRA, your personal AI assistant.",
-    options?: { voiceId?: string; modelId?: string }
-  ): Promise<{ success: boolean; provider: "elevenlabs" | "browser"; error?: string }> {
+    sampleText = "नमस्ते! मैं मीरा हूँ, आपकी स्थानीय एआई सहायक।",
+    options?: { speed?: number }
+  ): Promise<{ success: boolean; provider: "paradee"; error?: string }> {
     this.stop();
+    let url: string | null = null;
     try {
-      const { generateChunkAudio } = await import("./elevenlabsClient");
-      const blob = await generateChunkAudio(sampleText, options);
-      const url = URL.createObjectURL(blob);
+      const { synthesizeWav } = await import("./ttsClient");
+      const blob = await synthesizeWav(sampleText, {
+        speed: options?.speed ?? 1.0,
+        useCache: true,
+      });
+      url = URL.createObjectURL(blob);
       await this.playAudioUrl(url);
-      return { success: true, provider: "elevenlabs" };
+      return { success: true, provider: "paradee" };
     } catch (err: unknown) {
-      const errorMsg = (err as Error)?.message || "ElevenLabs speech generation failed";
-      await this.speakBrowserText(sampleText);
-      return { success: false, provider: "browser", error: errorMsg };
+      const errorMsg = (err as Error)?.message || "Local Paradee TTS generation failed";
+      return { success: false, provider: "paradee", error: errorMsg };
+    } finally {
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
     }
   }
 
@@ -443,12 +368,6 @@ export class AudioPlayer {
     this.isDuckedState = false;
     this.isPlayingAudio = false;
     this.lastPlaybackEndTime = Date.now();
-
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch {}
-    }
 
     if (this.currentPromiseReject) {
       try {

@@ -1,15 +1,13 @@
 /**
- * Dedicated Speech-to-Text (STT) & Microphone Module (mic)
+ * Dedicated 100% Local Speech-to-Text (STT) & Microphone Module (mic)
  * Independent from the Text-to-Speech module (modules/voice).
- * Captures microphone audio, orchestrates pluggable STT providers (Browser Web Speech,
- * local Faster-Whisper, ElevenLabs Scribe), detects wake words ("Mira"),
- * filters greetings/fragments, and routes recognized commands to MIRA's chat system.
+ * Captures microphone audio locally, transcribes strictly on-device via MIRA Engine
+ * (Faster-Whisper tiny.en), detects wake words ("Mira"), filters greetings/fragments,
+ * and routes recognized commands to MIRA's chat system.
  */
 
 // Core classes and singletons
 export { MicListener, micListener } from "./listener";
-export { ElevenLabsSTT, elevenLabsSTT } from "./speechToText";
-// Dedicated Speech-to-Text Providers
 export * from "./providers";
 export { voiceToTextService, VoiceToTextService } from "./voiceToTextService";
 export { WakeWordDetector, wakeWordDetector, DEFAULT_WAKE_WORDS } from "./wakeWordDetector";
@@ -39,4 +37,3 @@ export type {
   WakeWordOptions,
   SentenceProcessorOptions,
 } from "./types";
-

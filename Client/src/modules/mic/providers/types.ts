@@ -1,7 +1,7 @@
 /**
- * Unified Type Definitions for Speech-to-Text (STT) Providers.
- * Each speech service (OS Native Whisper, ElevenLabs, Browser Speech, etc.)
- * adheres to these common interfaces, ensuring complete modularity.
+ * Unified Type Definitions for Local Speech-to-Text (STT) Providers.
+ * Each local speech provider (e.g., OS Native Faster-Whisper) adheres to
+ * these common interfaces, ensuring complete modularity.
  */
 
 export interface VoiceToTextWord {
@@ -35,7 +35,7 @@ export interface ProviderStatus {
 
 export interface IVoiceToTextProvider {
   /**
-   * Unique identifier for this provider (e.g., 'os_native_stt', 'elevenlabs_stt', 'browser_speech').
+   * Unique identifier for this provider (e.g., 'os_native_stt').
    */
   readonly id: string;
 
