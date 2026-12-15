@@ -1,6 +1,6 @@
-"""Independent local offline Text-to-Speech module (Paradee hf_alpha)."""
+"""Independent local offline English Text-to-Speech module (Paradee hf_alpha)."""
 
-from .tts_engine import HFAlphaTTS, SAMPLE_RATE, VOICE_NAME
+from .tts_engine import HFAlphaTTS, LANGUAGE, SAMPLE_RATE, VOICE_NAME
 from .tts_router import (
     get_tts_status,
     init_tts_state,
@@ -10,6 +10,7 @@ from .tts_router import (
 
 __all__ = [
     "HFAlphaTTS",
+    "LANGUAGE",
     "SAMPLE_RATE",
     "VOICE_NAME",
     "voice_tts_router",

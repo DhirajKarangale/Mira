@@ -1,18 +1,18 @@
 /**
- * HTML5 Audio Player for Voice Playback
- * Manages clean chunk-by-chunk playback with interruption handling,
- * volume maximization, Web Audio gain booster, and resource disposal.
+ * Gapless Web Audio Player for Local Paradee TTS (hf_alpha)
+ *
+ * Uses direct AudioBufferSourceNode -> GainNode -> destination routing:
+ * - NO DynamicsCompressorNode (eliminates volume pumping / up-and-down swings).
+ * - Sample-accurate buffer scheduling (eliminates between-chunk breaks and clicks).
+ * - Smooth linear gain ramping for volume changes and clean stop handling.
  */
 
 export class AudioPlayer {
-  private audioElement: HTMLAudioElement | null = null;
   private audioContext: AudioContext | null = null;
   private gainNode: GainNode | null = null;
-  private compressorNode: DynamicsCompressorNode | null = null;
-  private mediaSourceNode: MediaElementAudioSourceNode | null = null;
-  private isWebAudioReady = false;
-  private currentPromiseReject: ((reason?: unknown) => void) | null = null;
-  private isPlayingAudio = false;
+  private activeSources: Set<AudioBufferSourceNode> = new Set();
+  private activeAbortRejectors: Set<(reason?: unknown) => void> = new Set();
+  private nextStartTime = 0;
   private lastPlaybackEndTime = 0;
   private volumeLevel = 1.0;
   private isMutedState = false;
@@ -21,17 +21,8 @@ export class AudioPlayer {
 
   constructor() {
     if (typeof window !== "undefined") {
-      this.audioElement = new Audio();
-      this.audioElement.preload = "auto";
-      this.audioElement.volume = 1.0;
-      this.audioElement.muted = false;
-      this.audioElement.defaultMuted = false;
-
-      // Unlock Web Audio context on user gestures
       const unlockAudio = () => {
-        if (!this.isWebAudioReady) {
-          this.initWebAudio();
-        }
+        this.ensureAudioGraph();
         this.resumeAudioContext();
       };
       window.addEventListener("click", unlockAudio, { passive: true });
@@ -40,242 +31,146 @@ export class AudioPlayer {
     }
   }
 
-  /**
-   * Initializes Web Audio gain & dynamic compression pipeline to provide
-   * maximum uncompressed output volume and vocal presence.
-   */
-  private initWebAudio(): void {
-    if (
-      typeof window === "undefined" ||
-      !this.audioElement ||
-      this.isWebAudioReady
-    ) {
-      return;
-    }
+  private ensureAudioGraph(): AudioContext | null {
+    if (typeof window === "undefined") return null;
 
-    try {
+    if (!this.audioContext || this.audioContext.state === "closed") {
       const AudioCtxClass =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
-      if (!AudioCtxClass) return;
+      if (!AudioCtxClass) return null;
 
       this.audioContext = new AudioCtxClass();
       this.gainNode = this.audioContext.createGain();
-      const targetGain = this.isMutedState ? 0 : Math.max(0, this.volumeLevel);
-      this.gainNode.gain.value = targetGain;
-      try {
-        this.gainNode.gain.setValueAtTime(
-          targetGain,
-          this.audioContext.currentTime
-        );
-      } catch {}
-
-      this.compressorNode = this.audioContext.createDynamicsCompressor();
-      this.compressorNode.threshold.value = -12;
-      this.compressorNode.knee.value = 12;
-      this.compressorNode.ratio.value = 2.5;
-      this.compressorNode.attack.value = 0.003;
-      this.compressorNode.release.value = 0.20;
-
-      this.mediaSourceNode = this.audioContext.createMediaElementSource(
-        this.audioElement
-      );
-      this.mediaSourceNode.connect(this.gainNode);
-      this.gainNode.connect(this.compressorNode);
-      this.compressorNode.connect(this.audioContext.destination);
-      this.isWebAudioReady = true;
-      console.log("[AudioPlayer] Web Audio pipeline active (Natural Balance + Anti-Clipping Compressor)");
-    } catch (err) {
-      console.warn(
-        "[AudioPlayer] Web Audio booster init failed; using direct HTML5 audio output:",
-        err
-      );
-      this.isWebAudioReady = false;
+      const target = this.isMutedState ? 0 : Math.max(0, this.volumeLevel);
+      this.gainNode.gain.setValueAtTime(target, this.audioContext.currentTime);
+      this.gainNode.connect(this.audioContext.destination);
+      this.nextStartTime = 0;
     }
+
+    return this.audioContext;
   }
 
-  /**
-   * Resumes the Web Audio context if suspended by browser autoplay policy.
-   */
   private async resumeAudioContext(): Promise<void> {
-    if (this.audioContext && this.audioContext.state === "suspended") {
+    if (!this.audioContext) return;
+    if (this.audioContext.state === "suspended") {
       try {
         await this.audioContext.resume();
-      } catch {
-        // Silently handled if user interaction required
-      }
+      } catch {}
     }
   }
 
-  /**
-   * Returns whether audio is actively playing.
-   */
   get isPlaying(): boolean {
-    const isElemPlaying =
-      this.audioElement &&
-      !this.audioElement.paused &&
-      !this.audioElement.ended &&
-      this.audioElement.currentTime > 0;
-    return this.isPlayingAudio || Boolean(isElemPlaying);
+    return this.activeSources.size > 0;
   }
 
-  /**
-   * Returns timestamp (ms) when playback last finished or was stopped.
-   * Used for acoustic echo cancellation and trailing reverberation suppression.
-   */
   get lastPlaybackEnd(): number {
     return this.lastPlaybackEndTime;
-  }
-
-  /**
-   * Sets the playback volume (0.0 to 2.0).
-   * 1.0 represents standard full volume (with 2.5x gain booster).
-   * Up to 2.0 provides ultra-loud amplified output (up to 5x gain).
-   */
-  setVolume(volume: number): void {
-    const raw = Number.isFinite(volume) ? volume : 1.0;
-    // Support both 0.0 - 2.0 (float multiplier) and 0 - 200 (percentage integer)
-    const normalized = raw > 2.0 ? raw / 100 : raw;
-    const clamped = Math.max(0, Math.min(2.0, normalized));
-    this.volumeLevel = clamped;
-    this.preDuckVolume = clamped;
-    this.isDuckedState = false;
-    this.isMutedState = clamped === 0;
-    this.applyVolume(clamped);
-  }
-
-  /**
-   * Ducks (lowers) volume temporarily when the user speaks while voice playback is going on.
-   */
-  duckVolume(duckRatio = 0.15): void {
-    if (this.isDuckedState || !this.isPlayingAudio) return;
-    this.preDuckVolume = this.volumeLevel;
-    this.isDuckedState = true;
-    const duckedLevel = Math.max(0.05, this.preDuckVolume * duckRatio);
-    this.applyVolume(duckedLevel);
-  }
-
-  /**
-   * Restores volume to the previous level when user stops speaking or a new voice query is submitted.
-   */
-  restoreVolume(): void {
-    if (!this.isDuckedState) return;
-    this.isDuckedState = false;
-    this.applyVolume(this.preDuckVolume);
   }
 
   get isDucked(): boolean {
     return this.isDuckedState;
   }
 
-  private applyVolume(clamped: number): void {
-    if (this.audioElement) {
-      try {
-        const safeVolume = this.isMutedState
-          ? 0
-          : Math.min(1.0, Math.max(0, clamped));
-        this.audioElement.volume = safeVolume;
-        this.audioElement.muted = this.isMutedState;
-      } catch (err) {
-        console.warn("[AudioPlayer] Error applying audioElement volume:", err);
-      }
-    }
-
-    if (this.gainNode && this.audioContext) {
-      try {
-        const targetGain = this.isMutedState ? 0 : Math.max(0, clamped);
-        this.gainNode.gain.value = targetGain;
-        try {
-          this.gainNode.gain.setValueAtTime(
-            targetGain,
-            this.audioContext.currentTime
-          );
-        } catch {}
-      } catch {}
-    }
-  }
-
-  /**
-   * Returns current volume level (0.0 to 2.0).
-   */
   getVolume(): number {
     return this.volumeLevel;
   }
 
-  /**
-   * Maximizes volume to full boosted volume.
-   */
+  setVolume(level: number): void {
+    const raw = Number.isFinite(level) ? level : 1.0;
+    const clamped = Math.max(0, Math.min(2.0, raw));
+    this.volumeLevel = clamped;
+    this.isMutedState = clamped === 0;
+    if (!this.isDuckedState) {
+      this.applyVolume(clamped);
+    }
+  }
+
+  duckVolume(duckRatio = 0.25): void {
+    if (this.isDuckedState || !this.isPlaying) return;
+    this.preDuckVolume = this.volumeLevel;
+    this.isDuckedState = true;
+    const duckedLevel = Math.max(0.05, this.preDuckVolume * duckRatio);
+    this.applyVolume(duckedLevel);
+  }
+
+  restoreVolume(): void {
+    if (!this.isDuckedState) return;
+    this.isDuckedState = false;
+    this.applyVolume(this.preDuckVolume);
+  }
+
+  private applyVolume(clamped: number): void {
+    if (!this.gainNode || !this.audioContext) return;
+    const targetGain = this.isMutedState ? 0 : Math.max(0, clamped);
+    try {
+      const now = this.audioContext.currentTime;
+      this.gainNode.gain.cancelScheduledValues(now);
+      this.gainNode.gain.setTargetAtTime(targetGain, now, 0.02);
+    } catch {
+      try {
+        this.gainNode.gain.value = targetGain;
+      } catch {}
+    }
+  }
+
   maximizeVolume(): void {
     this.setVolume(1.0);
   }
 
-  /**
-   * Sets volume to super boosted high level (150% - 200%).
-   */
   superBoostVolume(multiplier = 1.5): void {
     this.setVolume(multiplier);
   }
 
   /**
-   * Plays an audio URL and resolves when playback naturally finishes.
-   * Rejects if interrupted or if playback errors out.
+   * Plays a WAV/audio Blob seamlessly via Web Audio API without stopping
+   * or resetting previously scheduled chunks.
    */
-  async playAudioUrl(url: string, signal?: AbortSignal): Promise<void> {
-    this.restoreVolume(); // Ensure new audio chunk plays at original volume
-    this.stop(); // Stop any currently playing audio
+  async playWavBlob(blob: Blob, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new Error("Playback aborted");
+    }
 
-    // Ensure Web Audio context is initialized and active
-    if (!this.isWebAudioReady) {
-      this.initWebAudio();
+    const ctx = this.ensureAudioGraph();
+    if (!ctx || !this.gainNode) {
+      throw new Error("Web Audio API is not available in this environment.");
     }
     await this.resumeAudioContext();
 
+    const arrayBuffer = await blob.arrayBuffer();
+    if (signal?.aborted) {
+      throw new Error("Playback aborted");
+    }
+
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    if (signal?.aborted) {
+      throw new Error("Playback aborted");
+    }
+
     return new Promise<void>((resolve, reject) => {
-      if (!this.audioElement) {
-        return reject(new Error("Audio element not initialized"));
-      }
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(this.gainNode!);
 
-      if (signal?.aborted) {
-        return reject(new Error("Playback aborted"));
-      }
+      // Schedule sample-accurately right after the previous buffer ends
+      const now = ctx.currentTime;
+      const startAt = Math.max(this.nextStartTime, now + 0.015);
+      this.nextStartTime = startAt + audioBuffer.duration;
 
-      this.currentPromiseReject = reject;
-      this.isPlayingAudio = true;
-
-      const audio = this.audioElement;
-      audio.src = url;
-      // HTMLMediaElement volume MUST strictly be within [0.0, 1.0].
-      // Never set audio.volume > 1.0 as it throws DOMException (IndexSizeError).
-      // Any boost above 100% is safely handled by Web Audio GainNode.
-      audio.volume = this.isMutedState
-        ? 0
-        : this.isWebAudioReady
-        ? 1.0
-        : Math.min(1.0, Math.max(0, this.volumeLevel));
-      audio.muted = this.isMutedState;
-      audio.defaultMuted = false;
-      this.applyVolume(this.volumeLevel);
-      try {
-        audio.load();
-      } catch {}
-
-      const cleanup = () => {
-        this.isPlayingAudio = false;
-        this.currentPromiseReject = null;
-        audio.onended = null;
-        audio.onerror = null;
-        audio.onpause = null;
-        if (signal) {
-          signal.removeEventListener("abort", onAbort);
-        }
-      };
+      let settled = false;
 
       const onAbort = () => {
-        cleanup();
+        if (settled) return;
+        settled = true;
+        this.activeSources.delete(source);
+        this.activeAbortRejectors.delete(reject);
         try {
-          audio.pause();
-          audio.src = "";
+          source.onended = null;
+          source.stop();
+        } catch {}
+        try {
+          source.disconnect();
         } catch {}
         reject(new Error("Playback aborted"));
       };
@@ -284,116 +179,103 @@ export class AudioPlayer {
         signal.addEventListener("abort", onAbort, { once: true });
       }
 
-      audio.onended = () => {
-        cleanup();
-        this.lastPlaybackEndTime = Date.now();
+      source.onended = () => {
+        if (settled) return;
+        settled = true;
+        if (signal) {
+          signal.removeEventListener("abort", onAbort);
+        }
+        this.activeSources.delete(source);
+        this.activeAbortRejectors.delete(reject);
+        try {
+          source.disconnect();
+        } catch {}
+        if (this.activeSources.size === 0) {
+          this.nextStartTime = 0;
+          this.lastPlaybackEndTime = Date.now();
+        }
         resolve();
       };
 
-      audio.onerror = () => {
-        cleanup();
-        reject(
-          new Error(
-            `Audio playback error: ${audio.error?.message || "Unknown error"}`
-          )
-        );
-      };
+      this.activeSources.add(source);
+      this.activeAbortRejectors.add(reject);
 
-      audio
-        .play()
-        .then(() => {
-          this.isPlayingAudio = true;
-        })
-        .catch((err) => {
-          if (err?.name === "NotAllowedError") {
-            console.warn(
-              "[AudioPlayer] Autoplay blocked by browser policy. Resuming on next interaction."
-            );
-            const onUserInteraction = async () => {
-              window.removeEventListener("click", onUserInteraction);
-              window.removeEventListener("keydown", onUserInteraction);
-              await this.resumeAudioContext();
-              audio
-                .play()
-                .then(() => {
-                  this.isPlayingAudio = true;
-                })
-                .catch((e) => {
-                  cleanup();
-                  reject(e);
-                });
-            };
-            window.addEventListener("click", onUserInteraction, { once: true });
-            window.addEventListener("keydown", onUserInteraction, { once: true });
-            return;
-          }
-          cleanup();
-          reject(err);
-        });
+      try {
+        source.start(startAt);
+      } catch (err) {
+        settled = true;
+        if (signal) {
+          signal.removeEventListener("abort", onAbort);
+        }
+        this.activeSources.delete(source);
+        this.activeAbortRejectors.delete(reject);
+        try {
+          source.disconnect();
+        } catch {}
+        reject(err);
+      }
     });
   }
 
   /**
-   * Tests local Paradee (hf_alpha) speech playback with a sample phrase.
+   * Fetches an audio URL and plays it through the same gapless Web Audio pipeline.
+   */
+  async playAudioUrl(url: string, signal?: AbortSignal): Promise<void> {
+    const res = await fetch(url, { signal });
+    if (!res.ok) {
+      throw new Error(`Failed to load audio URL (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    return await this.playWavBlob(blob, signal);
+  }
+
+  /**
+   * Tests local Paradee (hf_alpha) English speech playback with a sample phrase.
    */
   async testVoice(
-    sampleText = "नमस्ते! मैं मीरा हूँ, आपकी स्थानीय एआई सहायक।",
+    sampleText = "Hello! I am Mira, your local AI assistant. It is 2026, and everything runs 100% offline on your computer.",
     options?: { speed?: number }
   ): Promise<{ success: boolean; provider: "paradee"; error?: string }> {
     this.stop();
-    let url: string | null = null;
     try {
       const { synthesizeWav } = await import("./ttsClient");
       const blob = await synthesizeWav(sampleText, {
         speed: options?.speed ?? 1.0,
         useCache: true,
       });
-      url = URL.createObjectURL(blob);
-      await this.playAudioUrl(url);
+      await this.playWavBlob(blob);
       return { success: true, provider: "paradee" };
     } catch (err: unknown) {
       const errorMsg = (err as Error)?.message || "Local Paradee TTS generation failed";
       return { success: false, provider: "paradee", error: errorMsg };
-    } finally {
-      if (url) {
-        URL.revokeObjectURL(url);
-      }
     }
   }
 
   /**
-   * Stops playback immediately and resets the audio source.
+   * Stops all active and scheduled Web Audio playback immediately.
    */
   stop(): void {
     this.isDuckedState = false;
-    this.isPlayingAudio = false;
+    this.nextStartTime = 0;
     this.lastPlaybackEndTime = Date.now();
 
-    if (this.currentPromiseReject) {
+    const sources = Array.from(this.activeSources);
+    this.activeSources.clear();
+    for (const src of sources) {
       try {
-        this.currentPromiseReject(new Error("Playback stopped"));
+        src.onended = null;
+        src.stop();
       } catch {}
-      this.currentPromiseReject = null;
-    }
-
-    if (this.audioElement) {
       try {
-        this.audioElement.pause();
-        this.audioElement.currentTime = 0;
-        this.audioElement.src = "";
+        src.disconnect();
       } catch {}
     }
 
-    // Stop all audio elements across the document if any rogue audio was playing
-    if (typeof document !== "undefined") {
+    const rejectors = Array.from(this.activeAbortRejectors);
+    this.activeAbortRejectors.clear();
+    for (const reject of rejectors) {
       try {
-        const audioElements = document.querySelectorAll("audio");
-        audioElements.forEach((el) => {
-          try {
-            el.pause();
-            el.currentTime = 0;
-          } catch {}
-        });
+        reject(new Error("Playback stopped"));
       } catch {}
     }
   }

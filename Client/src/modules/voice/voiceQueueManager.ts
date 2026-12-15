@@ -241,7 +241,7 @@ class VoiceQueueManager {
         }
 
         // Skip chunk if local Paradee TTS generation failed
-        if (chunk.state === "failed" || !chunk.audioUrl) {
+        if (chunk.state === "failed" || (!chunk.audioBlob && !chunk.audioUrl)) {
           continue;
         }
 
@@ -250,7 +250,11 @@ class VoiceQueueManager {
 
         try {
           this.recordSpokenText(chunk.text);
-          await audioPlayer.playAudioUrl(chunk.audioUrl, signal);
+          if (chunk.audioBlob) {
+            await audioPlayer.playWavBlob(chunk.audioBlob, signal);
+          } else if (chunk.audioUrl) {
+            await audioPlayer.playAudioUrl(chunk.audioUrl, signal);
+          }
           chunk.state = "completed";
           this.notify();
           // Clean up chunk audio immediately after it finishes playing

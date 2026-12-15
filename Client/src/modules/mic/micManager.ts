@@ -69,11 +69,6 @@ export class MicManager {
     voiceToTextService.onText((result: VoiceToTextResult) => {
       this.handleSpeechInput(result);
     });
-    voiceToTextService.onSpeechActivity(() => {
-      if (this.playback.isPlaying()) {
-        this.playback.duckVolume(0.15);
-      }
-    });
   }
 
   /**
@@ -170,9 +165,6 @@ export class MicManager {
     });
 
     this.listener.setOnSpeechStart(() => {
-      if (this.playback.isPlaying()) {
-        this.playback.duckVolume(0.15);
-      }
       if (this.state === "listening") {
         console.log("[MicManager] Voice activity detected. Sending audio to local Faster-Whisper...");
       }
@@ -315,11 +307,9 @@ export class MicManager {
         : [clean];
 
     // 1. Voice Playback Interrupt Check (Immediate Stop)
+    // Note: Do NOT auto-duck volume on speech/noise while playing — speaker echo
+    // causes repeated up/down volume pumping. Explicit "stop" commands still halt playback.
     const isVoicePlaying = this.playback.isPlaying();
-
-    if (isVoicePlaying) {
-      this.playback.duckVolume(0.15);
-    }
 
     const stopMatch =
       candidates.find((t) => isVoiceStopCommand(t, isVoicePlaying)) ||

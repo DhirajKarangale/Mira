@@ -54,13 +54,13 @@ export function cleanTextForSpeech(rawText: string): string {
   // 10. Remove emojis, decorative symbols, and dingbats
   text = text.replace(EMOJI_AND_SYMBOLS_REGEX, "");
 
-  // 11. Normalize decorative punctuation and clean unpronounceable characters
+  // 11. Normalize decorative punctuation while keeping meaningful English symbols ($, %, +, @, =, °)
   text = text
-    .replace(/[–—]/g, ", ") // Em/en-dashes to commas
+    .replace(/[–—]/g, ", ")
     .replace(/[«»“”]/g, '"')
     .replace(/[‘’]/g, "'")
     .replace(/[•★☆✓✔✕✖►▶◀◁]/g, " ")
-    .replace(/[#@$%^*~_|[\]\\{}]/g, " "); // Strip non-speech symbols
+    .replace(/[#^*~_|[\]\\{}]/g, " ");
 
   // 12. Normalize multiple spaces and line breaks into natural pauses
   text = text
@@ -70,8 +70,8 @@ export function cleanTextForSpeech(rawText: string): string {
     .replace(/\s+/g, " ")
     .trim();
 
-  // 13. Ensure text ends with proper closing sentence punctuation (supports Hindi danda ।/॥)
-  if (text.length > 0 && !/[.!?।॥]$/.test(text)) {
+  // 13. Ensure text ends with proper closing sentence punctuation
+  if (text.length > 0 && !/[.!?]$/.test(text)) {
     text += ".";
   }
 
@@ -79,13 +79,13 @@ export function cleanTextForSpeech(rawText: string): string {
 }
 
 /**
- * Splits text into meaningful sentences and paragraphs for low-latency TTS synthesis.
- * Default max chunk length is 280 characters to balance TTFA and natural sentence cadence.
+ * Splits text into meaningful sentence chunks for smooth, gapless TTS synthesis.
+ * Default max chunk length is 420 characters so phrases stay natural and unbroken.
  */
 export function chunkText(
   cleanText: string,
   responseId: string,
-  maxChunkLength = 280
+  maxChunkLength = 420
 ): TextChunk[] {
   if (!cleanText || !cleanText.trim()) {
     return [];
@@ -105,8 +105,8 @@ export function chunkText(
     ];
   }
 
-  // 1. Break text into candidate sentence segments using punctuation boundaries (. ! ? ; । ॥)
-  const sentencePattern = /([^.!?;।॥\n]+[.!?;।॥\n]+)/g;
+  // 1. Break text into candidate sentence segments strictly at real sentence boundaries (. ! ? \n)
+  const sentencePattern = /([^.!?\n]+[.!?\n]+)/g;
   const rawSentences: string[] = [];
   let match: RegExpExecArray | null;
   let lastIndex = 0;

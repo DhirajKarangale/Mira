@@ -1,4 +1,4 @@
-"""FastAPI router for optimized offline Hindi TTS (Paradee hf_alpha)."""
+"""FastAPI router for optimized offline English TTS (Paradee hf_alpha)."""
 from __future__ import annotations
 
 import asyncio
@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .tts_engine import HFAlphaTTS, SAMPLE_RATE, VOICE_NAME
+from .tts_engine import HFAlphaTTS, LANGUAGE, SAMPLE_RATE, VOICE_NAME
 
 router = APIRouter(prefix="/tts", tags=["tts"])
 
@@ -68,12 +68,14 @@ def get_tts_status(app) -> dict:
             "status": "offline",
             "engine": "paradee",
             "voice": VOICE_NAME,
+            "language": LANGUAGE,
             "sample_rate": SAMPLE_RATE,
         }
     return {
         "status": "ok",
         "engine": "paradee",
         "voice": VOICE_NAME,
+        "language": LANGUAGE,
         "sample_rate": SAMPLE_RATE,
         "timestamps_enabled": tts.has_timestamps,
         "cache": tts.cache.stats(),
@@ -110,6 +112,7 @@ def tts_health(tts: Annotated[HFAlphaTTS, Depends(get_tts)]):
         "status": "ok",
         "engine": "paradee",
         "voice": VOICE_NAME,
+        "language": LANGUAGE,
         "sample_rate": SAMPLE_RATE,
         "timestamps_enabled": tts.has_timestamps,
         "cache": tts.cache.stats(),

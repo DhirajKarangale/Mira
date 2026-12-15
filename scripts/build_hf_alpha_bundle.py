@@ -104,18 +104,41 @@ def build_bundle(
     dst_g2p_onnx = out_dir / "g2p.onnx"
     shutil.copy2(src_g2p_dir / "g2p.onnx", dst_g2p_onnx)
 
-    # 6. Strip g2p.json.gz to Hindi ('hi') only — keep vocab['in'] & vocab['out'] untouched!
+    # 6. Build strictly English (en-us) lexicon using misaki's Apache-2.0 gold/silver dicts
+    #    while keeping g2p.onnx's vocab['in'] & vocab['out'] completely untouched.
     with gzip.open(src_g2p_dir / "g2p.json.gz", "rt", encoding="utf-8") as f:
         gdata = json.load(f)
 
-    hi_only = {
+    import misaki
+
+    mdir = pathlib.Path(misaki.__file__).parent / "data"
+    us_gold = json.loads((mdir / "us_gold.json").read_text(encoding="utf-8"))
+    us_silver = json.loads((mdir / "us_silver.json").read_text(encoding="utf-8"))
+
+    def _flatten(raw_dict):
+        out = {}
+        for k, v in raw_dict.items():
+            if isinstance(v, str) and v:
+                out[k] = v
+            elif isinstance(v, dict):
+                s = v.get("DEFAULT")
+                if isinstance(s, str) and s:
+                    out[k] = s
+        return out
+
+    en_merged = {}
+    en_merged.update(_flatten(us_silver))
+    en_merged.update(_flatten(us_gold))
+    en_merged["a"] = "ə"
+    en_merged["US"] = "jˌuˈɛs"
+
+    en_only = {
         "vocab": gdata["vocab"],
-        "numbers": {"hi": gdata["numbers"]["hi"]},
-        "lexicon": {"hi": gdata["lexicon"]["hi"]},
+        "en": en_merged,
     }
-    dst_g2p_json = out_dir / "g2p_hi.json.gz"
-    hi_raw = json.dumps(hi_only, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    dst_g2p_json.write_bytes(gzip.compress(hi_raw, compresslevel=9))
+    dst_g2p_json = out_dir / "g2p_en.json.gz"
+    en_raw = json.dumps(en_only, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    dst_g2p_json.write_bytes(gzip.compress(en_raw, compresslevel=9))
 
     # 7. Print size summary
     print("\nBuilt offline hf_alpha bundle:")

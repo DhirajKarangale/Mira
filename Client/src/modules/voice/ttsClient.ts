@@ -13,7 +13,7 @@ import { SERVICE_ENDPOINTS } from "@/lib/api";
 import type { ParadeeTTSHealth, ParadeeTTSOptions } from "./types";
 
 export const PARADEE_VOICE_ID = "hf_alpha";
-export const PARADEE_LANGUAGE = "hi";
+export const PARADEE_LANGUAGE = "en-us";
 export const PARADEE_SAMPLE_RATE = 24_000;
 export const PARADEE_MODEL_NAME = "Paradee-8M-v1.3 (INT8, ONNX)";
 export const DEFAULT_TTS_SPEED = 1.0;

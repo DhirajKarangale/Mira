@@ -32,7 +32,8 @@ interface VoiceControlConfigCardProps {
   isUpdating?: boolean;
 }
 
-const DEFAULT_SAMPLE_TEXT = "नमस्ते! मैं मीरा हूँ, आपकी स्थानीय एआई सहायक।";
+const DEFAULT_SAMPLE_TEXT =
+  "Hello! I am Mira, your local AI assistant. It is 2026, and everything runs 100% offline on your computer.";
 
 export const VoiceControlConfigCard: FC<VoiceControlConfigCardProps> = ({
   voiceConfig,
@@ -153,7 +154,7 @@ export const VoiceControlConfigCard: FC<VoiceControlConfigCardProps> = ({
               </span>
             </div>
             <p className="text-xs text-zinc-400 mt-0.5">
-              100% local offline Hindi speech synthesis powered by Paradee-8M-v1.3 (zero API keys, zero cloud calls)
+              100% local offline English speech synthesis powered by Paradee-8M-v1.3 ({PARADEE_VOICE_ID}, zero API keys, zero cloud calls)
             </p>
           </div>
         </div>
@@ -297,7 +298,7 @@ export const VoiceControlConfigCard: FC<VoiceControlConfigCardProps> = ({
                 Active Voice Engine: Paradee ({PARADEE_VOICE_ID})
               </h3>
               <p className="text-xs text-zinc-400">
-                Dedicated single-voice Hindi (female) ONNX bundle — Apache-2.0, zero external dependencies
+                Single-voice ONNX bundle with strict English (en-US) G2P, steady loudness, and gapless playback
               </p>
             </div>
           </div>
@@ -407,7 +408,12 @@ export const VoiceControlConfigCard: FC<VoiceControlConfigCardProps> = ({
 
               <div className="flex items-center justify-between text-zinc-400">
                 <span>Active Voice:</span>
-                <span className="text-emerald-300 font-bold">{PARADEE_VOICE_ID} (Hindi, Female)</span>
+                <span className="text-emerald-300 font-bold">{PARADEE_VOICE_ID} (Strict English)</span>
+              </div>
+
+              <div className="flex items-center justify-between text-zinc-400">
+                <span>G2P / Language:</span>
+                <span className="text-sky-300">en-US (183k+ lexicon + ONNX)</span>
               </div>
 
               <div className="flex items-center justify-between text-zinc-400">

@@ -74,6 +74,7 @@ export interface ParadeeTTSHealth {
   status: string;
   engine: string;
   voice: string;
+  language?: string;
   sample_rate: number;
   timestamps_enabled: boolean;
   cache: ParadeeCacheStats;
