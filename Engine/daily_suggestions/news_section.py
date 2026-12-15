@@ -18,24 +18,7 @@ from vault_logger import log, log_error
 logger = logging.getLogger("mira.engine.daily_suggestions.news_section")
 
 
-def parse_timestamp(ts: Any) -> Optional[datetime]:
-    if not ts:
-        return None
-    if isinstance(ts, datetime):
-        return ts
-    s = str(ts).strip()
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except Exception:
-        pass
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
-        except Exception:
-            pass
-    return None
+from .utils import parse_timestamp
 
 
 def verify_article_timestamp(art: Dict[str, Any], max_hours: float = 36.0) -> Tuple[bool, float, str]:

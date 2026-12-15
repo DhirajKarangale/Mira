@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List
+from .shared import format_chat_history_turns, format_user_location
 from .state import AgentState
 from llm import call_llm
 from vault_logger import log, log_error
@@ -77,12 +78,7 @@ def synthesis_node(state: AgentState) -> Dict[str, Any]:
     # Format relevant user information
     user_name = user_profile.get("user_name", "User")
     info_items = [f"Name: {user_name}"]
-    location_parts = [
-        user_profile.get("city"),
-        user_profile.get("state"),
-        user_profile.get("country"),
-    ]
-    location_str = ", ".join([str(p).strip() for p in location_parts if p and str(p).strip()])
+    location_str = format_user_location(user_profile)
     if location_str:
         info_items.append(f"Location: {location_str}")
     if user_profile.get("role"):
@@ -92,14 +88,13 @@ def synthesis_node(state: AgentState) -> Dict[str, Any]:
     user_info_text = ", ".join(info_items)
 
     # Format short-term memory (recent conversation history)
-    recent_turns: List[str] = []
-    for item in chat_history[-6:]:
-        role = item.get("role") or ("user" if "user" in item else "ai")
-        content = str(item.get("content") or item.get("user") or item.get("ai") or "").strip()
-        if content and content != user_query:
-            speaker = user_name if role == "user" else "MIRA"
-            recent_turns.append(f"{speaker}: {content}")
-    history_text = "\n".join(recent_turns) if recent_turns else "None (first turn in conversation)"
+    history_text = format_chat_history_turns(
+        chat_history,
+        user_name=user_name,
+        current_query=user_query,
+        limit=6,
+        empty_fallback="None (first turn in conversation)",
+    )
 
     prompt = f"""You are MIRA, the user's personal AI companion. Deliver the final response to the user by incorporating the factual information from the preceding tool alongside a short, friendly, and funny roast.
 

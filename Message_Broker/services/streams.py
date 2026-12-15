@@ -1,0 +1,350 @@
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Dict, List, Optional
+
+import redis.exceptions
+
+import consumer_group_manager as cgm
+from .active_sessions import ACTIVE_CHAT_SESSIONS_KEY, set_active_chat_session
+from redis_client import get_redis_client
+from vault_logger import log, log_error
+
+from .timestamps import to_unix_timestamp
+
+
+async def ensure_consumer_group(stream_name: str, group_name: str) -> None:
+    client = get_redis_client()
+    try:
+        await client.xgroup_create(stream_name, group_name, id='0', mkstream=True)
+    except redis.exceptions.ResponseError as e:
+        if 'BUSYGROUP' not in str(e):
+            log(f'Error ensuring consumer group {group_name} on {stream_name}: {e}')
+
+async def clean_all_consumer_groups(reset_stream: bool=False) -> Dict[str, Any]:
+    client = get_redis_client()
+    cleaned = 0
+    total_messages = 0
+    targets = []
+    seen = set()
+    for group in cgm.get_all_consumer_groups():
+        s_name = cgm.get_stream_for_consumer_group(group)
+        if s_name:
+            targets.append((group, s_name))
+            seen.add((group, s_name))
+    try:
+        all_s = await client.keys('mira:stream*')
+        for s in all_s:
+            if s.endswith(':job_ids'):
+                continue
+            try:
+                for g in await client.xinfo_groups(s):
+                    pair = (g.get('name'), s)
+                    if pair not in seen:
+                        targets.append(pair)
+                        seen.add(pair)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    for group, stream_name in targets:
+        try:
+            res = await clean_consumer_group(group_name=group, stream_name=stream_name, reset_stream=reset_stream)
+            cleaned += 1
+            total_messages += res.get('cleaned_count', 0)
+        except Exception as e:
+            log(f'Error cleaning {group}: {e}')
+    action = 'reset' if reset_stream else 'PELs cleaned'
+    return {'message': f'Successfully cleaned all consumer groups ({total_messages} message(s), {cleaned} groups {action})', 'cleaned_groups': cleaned, 'cleaned_count': total_messages}
+
+async def format_all_redis() -> Dict[str, Any]:
+    client = get_redis_client()
+    await client.flushdb()
+    recreated = 0
+    for key, group in cgm._load_consumer_groups().items():
+        stream_name = f'mira:stream:{key}'
+        try:
+            await client.xgroup_create(stream_name, group, id='0', mkstream=True)
+            recreated += 1
+        except Exception as e:
+            log(f'Error re-creating consumer group {group} on {stream_name}: {e}')
+    return {'message': f'Successfully formatted Redis and initialized {recreated} consumer groups', 'status': 'success', 'initialized_groups': recreated}
+
+async def get_consumer_groups_details() -> List[Dict[str, Any]]:
+    client = get_redis_client()
+    configured_groups = cgm._load_consumer_groups()
+    results: List[Dict[str, Any]] = []
+    seen_streams = set()
+    for key, group_name in configured_groups.items():
+        stream_name = f'mira:stream:{key}'
+        seen_streams.add(stream_name)
+        group_entry: Dict[str, Any] = {'group_name': group_name, 'stream_name': stream_name, 'consumer_key': key, 'consumers_count': 0, 'pending_messages_count': 0, 'active_messages_count': 0, 'total_messages_count': 0, 'last_delivered_id': '0-0', 'status': 'idle', 'is_registered': True, 'stream_exists': False}
+        try:
+            exists = await client.exists(stream_name)
+            if exists:
+                group_entry['stream_exists'] = True
+                stream_len = await client.xlen(stream_name)
+                group_entry['total_messages_count'] = stream_len
+                pending_count = 0
+                last_delivered = '0-0'
+                try:
+                    groups_info = await client.xinfo_groups(stream_name)
+                    matching = next((g for g in groups_info if g.get('name') == group_name), None)
+                    if matching:
+                        group_entry['consumers_count'] = matching.get('consumers', 0)
+                        pending_count = int(matching.get('pending', 0))
+                        last_delivered = str(matching.get('last-delivered-id', '0-0'))
+                        group_entry['pending_messages_count'] = pending_count
+                        group_entry['last_delivered_id'] = last_delivered
+                        if pending_count > 0:
+                            group_entry['status'] = 'active'
+                        else:
+                            group_entry['status'] = 'idle'
+                    else:
+                        group_entry['status'] = 'group_missing'
+                except Exception:
+                    pass
+                if last_delivered and last_delivered != '0-0':
+                    try:
+                        res = await client.xrange(stream_name, min=last_delivered, max='+', count=5000)
+                        active_count = len(res) - 1 if (res and res[0][0] == last_delivered) else len(res)
+                    except Exception:
+                        active_count = max(0, stream_len - pending_count)
+                else:
+                    active_count = stream_len
+                group_entry['active_messages_count'] = max(0, active_count)
+        except Exception as e:
+            log(f'Error inspecting group {group_name} on {stream_name}: {e}')
+        results.append(group_entry)
+    try:
+        all_s = await client.keys('mira:stream*')
+        for s_name in all_s:
+            if s_name.endswith(':job_ids') or s_name in seen_streams:
+                continue
+            seen_streams.add(s_name)
+            c_key = s_name.replace('mira:stream:', '')
+            try:
+                g_info = await client.xinfo_groups(s_name)
+                s_len = await client.xlen(s_name)
+                for g in g_info:
+                    g_name = g.get('name')
+                    p_cnt = int(g.get('pending', 0))
+                    l_del = str(g.get('last-delivered-id', '0-0'))
+                    if l_del and l_del != '0-0':
+                        try:
+                            r_entries = await client.xrange(s_name, min=l_del, max='+', count=5000)
+                            a_cnt = len(r_entries) - 1 if (r_entries and r_entries[0][0] == l_del) else len(r_entries)
+                        except Exception:
+                            a_cnt = max(0, s_len - p_cnt)
+                    else:
+                        a_cnt = s_len
+                    results.append({
+                        'group_name': g_name,
+                        'stream_name': s_name,
+                        'consumer_key': c_key,
+                        'consumers_count': g.get('consumers', 0),
+                        'pending_messages_count': p_cnt,
+                        'active_messages_count': max(0, a_cnt),
+                        'total_messages_count': s_len,
+                        'last_delivered_id': l_del,
+                        'status': 'active' if p_cnt > 0 else 'idle',
+                        'is_registered': False,
+                        'stream_exists': True
+                    })
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return results
+
+async def delete_consumer_group(group_name: str, stream_name: Optional[str]=None) -> Dict[str, Any]:
+    client = get_redis_client()
+    if not stream_name:
+        stream_name = cgm.get_stream_for_consumer_group(group_name)
+    if not stream_name:
+        try:
+            for s in await client.keys('mira:stream*'):
+                if not s.endswith(':job_ids'):
+                    for g in await client.xinfo_groups(s):
+                        if g.get('name') == group_name:
+                            stream_name = s
+                            break
+                if stream_name:
+                    break
+        except Exception:
+            pass
+    if not stream_name:
+        raise ValueError(f"Consumer group '{group_name}' is not registered in consumer_groups.json.")
+    destroyed = False
+    try:
+        res = await client.xgroup_destroy(stream_name, group_name)
+        destroyed = bool(res)
+    except Exception as e:
+        log(f'Failed to destroy group {group_name} on {stream_name}: {e}')
+        raise e
+    return {'message': f"Consumer group '{group_name}' deleted successfully", 'group_name': group_name, 'stream_name': stream_name, 'destroyed': destroyed}
+
+async def clean_consumer_group(group_name: Optional[str]=None, stream_name: Optional[str]=None, reset_stream: bool=False) -> Dict[str, Any]:
+    client = get_redis_client()
+    if not group_name:
+        return await clean_all_consumer_groups(reset_stream=reset_stream)
+    if not stream_name:
+        stream_name = cgm.get_stream_for_consumer_group(group_name)
+    if not stream_name:
+        try:
+            for s in await client.keys('mira:stream*'):
+                if not s.endswith(':job_ids'):
+                    for g in await client.xinfo_groups(s):
+                        if g.get('name') == group_name:
+                            stream_name = s
+                            break
+                if stream_name:
+                    break
+        except Exception:
+            pass
+    if not stream_name:
+        raise ValueError(f"Consumer group '{group_name}' is not registered in consumer_groups.json.")
+    active_count = 0
+    try:
+        active_count = await client.xlen(stream_name)
+    except Exception:
+        pass
+    cleaned_pending = 0
+    try:
+        while True:
+            pending_list = await client.xpending_range(stream_name, group_name, min='-', max='+', count=5000)
+            if not pending_list:
+                break
+            cleaned_pending += len(pending_list)
+            msg_ids = [item['message_id'] for item in pending_list]
+            await client.xack(stream_name, group_name, *msg_ids)
+            await client.xdel(stream_name, *msg_ids)
+            job_ids_key = f'{stream_name}:job_ids'
+            try:
+                all_jobs = await client.hgetall(job_ids_key)
+                to_del = [jid for jid, sid in all_jobs.items() if sid in msg_ids]
+                if to_del:
+                    await client.hdel(job_ids_key, *to_del)
+            except Exception:
+                pass
+            if len(pending_list) < 5000:
+                break
+    except Exception as e:
+        log(f'Error clearing pending messages for {group_name}: {e}')
+    if reset_stream:
+        try:
+            await client.delete(stream_name)
+            await client.delete(f'{stream_name}:job_ids')
+            await client.xgroup_create(stream_name, group_name, id='0', mkstream=True)
+        except Exception as e:
+            log(f'Error resetting stream for {group_name}: {e}')
+    total_cleaned = active_count if reset_stream else cleaned_pending
+    return {'message': f"Successfully cleaned {total_cleaned} message(s) for '{group_name}'", 'group_name': group_name, 'stream_name': stream_name, 'cleaned_count': total_cleaned}
+
+async def add_job_to_stream(job_data: Dict[str, Any]) -> Dict[str, str]:
+    job_id = job_data.get('job_id')
+    consumer_key = job_data.get('consumer_key')
+    if not job_id or not consumer_key:
+        raise ValueError('job_id and consumer_key are required.')
+    consumer_group = cgm.get_consumer_group(consumer_key)
+    if not consumer_group:
+        raise ValueError(f"Unknown consumer_key: '{consumer_key}'.")
+    stream_name = cgm.get_stream_for_consumer_key(consumer_key)
+    client = get_redis_client()
+    await ensure_consumer_group(stream_name, consumer_group)
+    stream_fields: Dict[str, str] = {}
+    for k, v in job_data.items():
+        if k == 'consumer_key':
+            continue
+        if k == 'timestamp':
+            v = to_unix_timestamp(v)
+        if isinstance(v, (dict, list)):
+            stream_fields[k] = json.dumps(v)
+        elif v is not None:
+            stream_fields[k] = str(v)
+    stream_entry_id = await client.xadd(stream_name, stream_fields)
+    await client.hset(f'{stream_name}:job_ids', str(job_id), stream_entry_id)
+    if consumer_key in ('llm_chat', 'CONSUMER_GROUP_LLM_CHAT') and job_data.get('session_id'):
+        try:
+            await set_active_chat_session(
+                session_id=str(job_data['session_id']),
+                job_id=str(job_id),
+                user_query=str(job_data.get('user_query', ''))[:120],
+            )
+        except Exception as e:
+            log(f"Warning: Failed to set active chat session in Redis: {e}")
+    return {'message': 'successfully queued'}
+
+async def get_jobs_from_stream(consumer_key: str, count: int=1) -> List[Dict[str, Any]]:
+    consumer_group = cgm.get_consumer_group(consumer_key)
+    if not consumer_group:
+        raise ValueError(f"Unknown consumer_key: '{consumer_key}'.")
+    count = min(max(int(count), 1), 10)
+    stream_name = cgm.get_stream_for_consumer_key(consumer_key)
+    client = get_redis_client()
+    await ensure_consumer_group(stream_name, consumer_group)
+    worker_name = f'{consumer_group}_worker'
+    read_results = await client.xreadgroup(groupname=consumer_group, consumername=worker_name, streams={stream_name: '>'}, count=count)
+    if not read_results or not read_results[0][1]:
+        read_results = await client.xreadgroup(groupname=consumer_group, consumername=worker_name, streams={stream_name: '0'}, count=count)
+        if not read_results or not read_results[0][1]:
+            try:
+                pending_entries = await client.xpending_range(stream_name, consumer_group, min='-', max='+', count=count)
+                if pending_entries:
+                    idle_ids = [p['message_id'] for p in pending_entries if p.get('time_since_delivered', 0) > 3000]
+                    if idle_ids:
+                        claimed = await client.xclaim(stream_name, consumer_group, worker_name, min_idle_time=3000, message_ids=idle_ids)
+                        if claimed:
+                            read_results = [[stream_name, claimed]]
+            except Exception:
+                pass
+    jobs: List[Dict[str, Any]] = []
+    if read_results and read_results[0][1]:
+        for entry_id, fields in read_results[0][1]:
+            job_obj: Dict[str, Any] = {}
+            for k, v in fields.items():
+                try:
+                    job_obj[k] = json.loads(v)
+                except Exception:
+                    job_obj[k] = v
+            job_obj['_stream_id'] = str(entry_id)
+            jobs.append(job_obj)
+    return jobs
+
+async def delete_job_from_stream(consumer_key: str, job_id: str) -> Dict[str, str]:
+    consumer_group = cgm.get_consumer_group(consumer_key)
+    if not consumer_group:
+        raise ValueError(f"Unknown consumer_key: '{consumer_key}'.")
+    stream_name = cgm.get_stream_for_consumer_key(consumer_key)
+    client = get_redis_client()
+    stream_entry_id = await client.hget(f'{stream_name}:job_ids', str(job_id))
+    if not stream_entry_id:
+        parts = str(job_id).split('-')
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            stream_entry_id = str(job_id)
+        else:
+            return {'message': 'job not found'}
+    try:
+        await client.xack(stream_name, consumer_group, stream_entry_id)
+    except Exception:
+        pass
+    try:
+        await client.xdel(stream_name, stream_entry_id)
+    except Exception:
+        pass
+    await client.hdel(f'{stream_name}:job_ids', str(job_id))
+    if consumer_key in ('llm_chat', 'CONSUMER_GROUP_LLM_CHAT'):
+        try:
+            active_sessions = await client.hgetall(ACTIVE_CHAT_SESSIONS_KEY)
+            for sid, val in active_sessions.items():
+                try:
+                    obj = json.loads(val)
+                    if obj.get("job_id") == str(job_id):
+                        await client.hdel(ACTIVE_CHAT_SESSIONS_KEY, sid)
+                        break
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return {'message': 'successfully deleted'}

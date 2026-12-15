@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List
+from .shared import format_chat_history_turns, format_user_location
 from .state import AgentState
 from llm import call_llm
 from vault_logger import log, log_error
@@ -21,26 +22,18 @@ def general_llm_node(state: AgentState) -> Dict[str, Any]:
     chat_history = state.get("chat_history", [])
     user_profile = state.get("user_profile", {})
     user_name = user_profile.get("user_name", "User")
-    location_parts = [
-        user_profile.get("city"),
-        user_profile.get("state"),
-        user_profile.get("country"),
-    ]
-    location_str = ", ".join([str(p).strip() for p in location_parts if p and str(p).strip()]) or "Unknown"
+    location_str = format_user_location(user_profile, default="Unknown")
 
     log(f"[GeneralLLMNode] Generating general response for user '{user_name}' (location: {location_str})")
 
     # Format conversation history
-    normalized_turns: List[str] = []
-    for item in chat_history[-10:]:
-        role = item.get("role") or ("user" if "user" in item else "ai")
-        content = item.get("content") or item.get("user") or item.get("ai") or ""
-        clean_content = str(content).strip()
-        if clean_content and clean_content != user_query:
-            speaker = user_name if role == "user" else "MIRA"
-            normalized_turns.append(f"{speaker}: {clean_content}")
-
-    history_text = "\n".join(normalized_turns) if normalized_turns else "No previous conversation in this session."
+    history_text = format_chat_history_turns(
+        chat_history,
+        user_name=user_name,
+        current_query=user_query,
+        limit=10,
+        empty_fallback="No previous conversation in this session.",
+    )
 
     system_preamble = (
         f"You are MIRA.\n\n"

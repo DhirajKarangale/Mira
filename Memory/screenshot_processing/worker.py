@@ -39,68 +39,12 @@ def get_current_threshold() -> float:
         return worker_manager._image_diff_threshold
     return float(os.getenv('IMAGE_DIFF_THRESHOLD', str(DEFAULT_IMAGE_DIFF_THRESHOLD)))
 
-def get_broker_base_url() -> str:
-    mb_url = config.get_service_url('message_broker') or config.MESSAGE_BROKER_URL
-    if not mb_url:
-        raise RuntimeError('Message Broker URL is not configured')
-    return mb_url.rstrip('/')
-
-def get_operator_base_url() -> Optional[str]:
-    op_url = config.get_service_url('operator') or config.OPERATOR_URL
-    return op_url.rstrip('/') if op_url else None
-
-def call_operator_delete_screenshot(image_path: str) -> bool:
-    operator_url = get_operator_base_url()
-    if operator_url:
-        endpoint = f'{operator_url}/delete'
-        try:
-            resp = requests.post(endpoint, json={'image_path': str(image_path)}, timeout=4.0)
-            if resp.status_code in (200, 404):
-                return True
-        except Exception as e:
-            log(f'Operator delete screenshot API call failed ({e}), attempting local removal')
-    try:
-        p = Path(image_path)
-        if p.exists():
-            p.unlink(missing_ok=True)
-            return True
-    except Exception as e:
-        log(f"Fallback deletion failed for '{image_path}': {e}")
-    return False
-
-def poll_broker_jobs(consumer_key: str, count: int=1) -> List[Dict[str, Any]]:
-    base_url = get_broker_base_url()
-    endpoint = f'{base_url}/jobs'
-    params = {'consumer_key': consumer_key, 'count': count}
-    try:
-        resp = requests.get(endpoint, params=params, timeout=5.0)
-        resp.raise_for_status()
-        return resp.json()
-    except Exception as e:
-        log(f"Polling '{consumer_key}' from Message Broker failed: {e}")
-        return []
-
-def remove_broker_job(consumer_key: str, job_id: str) -> bool:
-    base_url = get_broker_base_url()
-    endpoint = f'{base_url}/jobs'
-    params = {'consumer_key': consumer_key, 'job_id': job_id}
-    try:
-        resp = requests.delete(endpoint, params=params, timeout=5.0)
-        return resp.status_code == 200
-    except Exception as e:
-        log(f'Failed to remove job {job_id} from {consumer_key}: {e}')
-        return False
-
-def publish_broker_job(job_payload: Dict[str, Any]) -> bool:
-    base_url = get_broker_base_url()
-    endpoint = f'{base_url}/jobs'
-    try:
-        resp = requests.post(endpoint, json=job_payload, timeout=5.0)
-        resp.raise_for_status()
-        return True
-    except Exception as e:
-        log(f'Failed to publish job to Message Broker: {e}')
-        return False
+try:
+    from .broker_client import get_broker_base_url, poll_broker_jobs, publish_broker_job, remove_broker_job
+    from .operator_client import call_operator_delete_screenshot, get_operator_base_url
+except ImportError:
+    from broker_client import get_broker_base_url, poll_broker_jobs, publish_broker_job, remove_broker_job
+    from operator_client import call_operator_delete_screenshot, get_operator_base_url
 
 def process_screenshot_job(job: Dict[str, Any], worker_id: int=1) -> bool:
     job_id = str(job.get('job_id') or '')

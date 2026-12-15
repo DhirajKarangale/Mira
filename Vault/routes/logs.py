@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+import logging
+import os
+import platform
+from typing import Any, Dict, List, Optional, Union
+
+from fastapi import APIRouter, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field, field_validator
+
+import config
+import config_storage
+import log_manager
+
+logger = logging.getLogger("mira.vault.api")
+router = APIRouter()
+
+class LogCreateRequest(BaseModel):
+    module_name: str = Field(..., min_length=1)
+    data: str = Field(...)
+
+class LogCreateResponse(BaseModel):
+    message: str = Field('Log added successfully')
+
+class LogEntryResponse(BaseModel):
+    id: int = Field(...)
+    module_name: str = Field(...)
+    timestamp: str = Field(...)
+    data: str = Field(...)
+
+@router.post('/logs', response_model=LogCreateResponse, status_code=status.HTTP_201_CREATED)
+async def create_log(request: LogCreateRequest):
+    try:
+        await log_manager.append_log(module_name=request.module_name, data=request.data)
+        return {'message': 'Log added successfully'}
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={'message': f'Failed to record log: {str(e)}'})
+
+def parse_flexible_date(date_str: Optional[str]) -> Optional[date]:
+    if not date_str or not isinstance(date_str, str):
+        return None
+    cleaned = date_str.strip()
+    if not cleaned:
+        return None
+    for fmt in ('%Y-%m-%d', '%d-%m-%Y', '%Y/%m/%d', '%d/%m/%Y'):
+        try:
+            return datetime.strptime(cleaned, fmt).date()
+        except ValueError:
+            pass
+    return None
+
+class LogConfigUpdateRequest(BaseModel):
+    retention_period: Optional[int] = Field(None, ge=1, le=365)
+    show_logs_vault: Optional[bool] = None
+    show_logs_operator: Optional[bool] = None
+    show_logs_engine: Optional[bool] = None
+    show_logs_memory: Optional[bool] = None
+    show_logs_client: Optional[bool] = None
+    show_logs_message_broker: Optional[bool] = None
+    store_logs_vault: Optional[bool] = None
+    store_logs_operator: Optional[bool] = None
+    store_logs_engine: Optional[bool] = None
+    store_logs_memory: Optional[bool] = None
+    store_logs_client: Optional[bool] = None
+    store_logs_message_broker: Optional[bool] = None
+
+@router.post('/config/logs', status_code=status.HTTP_200_OK)
+async def update_logs_config(request: LogConfigUpdateRequest):
+    try:
+        updates = {k: v for k, v in request.model_dump().items() if v is not None}
+        if not updates:
+            return config_storage.get_configuration('logs')
+        updated = config_storage.update_configuration('logs', updates)
+        await log_manager.log_vault_event(f'Log configuration updated: {list(updates.keys())}')
+        return updated
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={'message': f'Failed to update log configurations: {str(e)}'})
+
+
+class PaginatedLogsResponse(BaseModel):
+    items: List[LogEntryResponse]
+    total: int
+    page: int
+    limit: int
+
+@router.get('/logs', response_model=Union[List[LogEntryResponse], PaginatedLogsResponse], status_code=status.HTTP_200_OK)
+async def get_logs(response: Response, module_name: str=Query('all'), search: Optional[str]=Query(None), start_date: Optional[str]=Query(None), end_date: Optional[str]=Query(None), date: Optional[str]=Query(None), limit: Optional[int]=Query(50, ge=1, le=1000), offset: int=Query(0, ge=0), page: Optional[int]=Query(None, ge=1), envelope: bool=Query(False)):
+    parsed_start = None
+    parsed_end = None
+    if date:
+        parsed_start = parse_flexible_date(date)
+        parsed_end = parsed_start
+    if start_date:
+        parsed_start = parse_flexible_date(start_date)
+    if end_date:
+        parsed_end = parse_flexible_date(end_date)
+    if parsed_start and parsed_end and (parsed_start > parsed_end):
+        parsed_start, parsed_end = (parsed_end, parsed_start)
+    if page is not None and page >= 1:
+        effective_limit = limit or 50
+        offset = (page - 1) * effective_limit
+    try:
+        logs, total_count = await log_manager.get_logs(module_name=module_name, start_date=parsed_start, end_date=parsed_end, search=search, limit=limit, offset=offset)
+        response.headers['X-Total-Count'] = str(total_count)
+        response.headers['X-Limit'] = str(limit or 50)
+        response.headers['X-Offset'] = str(offset)
+        if envelope:
+            computed_page = page if page is not None else offset // (limit or 50) + 1
+            return {'items': logs, 'total': total_count, 'page': computed_page, 'limit': limit or 50}
+        return logs
+    except Exception as e:
+        logger.error(f'Error in get_logs: {e}')
+        if envelope:
+            return {'items': [], 'total': 0, 'page': page or 1, 'limit': limit or 50}
+        return []
+
+class LogDeleteResponse(BaseModel):
+    status: str
+    message: str
+    deleted_count: int
+    files_deleted: Optional[int] = 0
+    files_modified: Optional[int] = 0
+
+@router.delete('/logs', response_model=LogDeleteResponse, status_code=status.HTTP_200_OK)
+async def delete_logs_endpoint(module_name: Optional[str]=Query(None)):
+    try:
+        result = await log_manager.delete_logs(module_name=module_name)
+        return result
+    except Exception as e:
+        logger.error(f'Error in delete_logs: {e}')
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail={'message': f'Failed to delete logs: {str(e)}'})
+

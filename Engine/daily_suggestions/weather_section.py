@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .vault_client import fetch_latest_daily_suggestions, save_daily_suggestions_data
 from .config import DEFAULT_WEATHER_INTERVAL_HOURS
@@ -17,24 +17,7 @@ from vault_logger import log, log_error
 logger = logging.getLogger("mira.engine.daily_suggestions.weather_section")
 
 
-def parse_timestamp(ts: Any) -> Optional[datetime]:
-    if not ts:
-        return None
-    if isinstance(ts, datetime):
-        return ts
-    s = str(ts).strip()
-    if not s:
-        return None
-    try:
-        return datetime.fromisoformat(s.replace("Z", "+00:00"))
-    except Exception:
-        pass
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
-        except Exception:
-            pass
-    return None
+from .utils import parse_timestamp
 
 
 def is_weather_refresh_needed(

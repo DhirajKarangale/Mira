@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Dict, List
+from .shared import format_chat_history_turns
 from .state import AgentState
 from llm import call_llm
 from vault_logger import log, log_error
@@ -26,16 +27,12 @@ def history_node(state: AgentState) -> Dict[str, Any]:
     log(f"[HistoryNode] Answering follow-up query from session history for '{user_name}' (detail_level={detail_level})")
 
     # Format conversation turns chronologically
-    normalized_turns: List[str] = []
-    for item in chat_history:
-        role = item.get("role") or ("user" if "user" in item else "ai")
-        content = item.get("content") or item.get("user") or item.get("ai") or ""
-        clean_content = str(content).strip()
-        if clean_content and clean_content != user_query:
-            speaker = user_name if role == "user" else "MIRA"
-            normalized_turns.append(f"{speaker}: {clean_content}")
-
-    history_text = "\n".join(normalized_turns) if normalized_turns else "No prior messages."
+    history_text = format_chat_history_turns(
+        chat_history,
+        user_name=user_name,
+        current_query=user_query,
+        empty_fallback="No prior messages.",
+    )
 
     prompt = f"""You are MIRA.
 
