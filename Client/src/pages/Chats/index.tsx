@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, type FC } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import {
   MessageSquare,
@@ -101,6 +102,15 @@ export const ChatsPage: FC = () => {
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string>("");
   const [menuOpenSessionId, setMenuOpenSessionId] = useState<string | null>(null);
+  const [menuPosition, setMenuPosition] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+  } | null>(null);
+  const closeSessionMenu = useCallback(() => {
+    setMenuOpenSessionId(null);
+    setMenuPosition(null);
+  }, []);
   const [isRenamingLoading, setIsRenamingLoading] = useState<boolean>(false);
   const [sessionToDelete, setSessionToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeletingSessionId, setIsDeletingSessionId] = useState<string | null>(null);
@@ -510,6 +520,8 @@ export const ChatsPage: FC = () => {
   }, [sessionsHasMore, sessionsLoading, loadingMoreSessions, sessionsPage, sessionsCursor, fetchSessions]);
 
   const handleSessionsScroll = (e: React.UIEvent<HTMLElement>) => {
+    setMenuOpenSessionId((prev) => (prev ? null : prev));
+    setMenuPosition((prev) => (prev ? null : prev));
     const el = e.currentTarget;
     if (sessionsLoading || loadingMoreSessions || !sessionsHasMore) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) {
@@ -704,7 +716,7 @@ export const ChatsPage: FC = () => {
     }
   }, [selectedSessionId, unreadSessionIds, markSessionRead]);
 
-  // Close three-dot menu and inline rename on click outside or Escape
+  // Close three-dot menu and inline rename on click outside, Escape, or resize
   useEffect(() => {
     if (!editingSessionId && !menuOpenSessionId) return;
 
@@ -713,24 +725,30 @@ export const ChatsPage: FC = () => {
       if (target?.closest("[data-session-item-actions]")) {
         return;
       }
-      setMenuOpenSessionId(null);
+      closeSessionMenu();
       setEditingSessionId(null);
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setMenuOpenSessionId(null);
+        closeSessionMenu();
         setEditingSessionId(null);
       }
     };
 
+    const handleResize = () => {
+      closeSessionMenu();
+    };
+
     document.addEventListener("mousedown", handleClickOutside);
     window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("resize", handleResize);
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("resize", handleResize);
     };
-  }, [editingSessionId, menuOpenSessionId]);
+  }, [editingSessionId, menuOpenSessionId, closeSessionMenu]);
 
   // Listen for real-time chat rename events from WebSocket (ChatNamingQueue)
   useEffect(() => {
@@ -897,11 +915,14 @@ export const ChatsPage: FC = () => {
   // ============================================================================
   // Session Renaming Handlers
   // ============================================================================
-  const handleStartRename = useCallback((sessionId: string, currentName: string) => {
-    setEditingSessionId(sessionId);
-    setEditingName(currentName);
-    setMenuOpenSessionId(null);
-  }, []);
+  const handleStartRename = useCallback(
+    (sessionId: string, currentName: string) => {
+      setEditingSessionId(sessionId);
+      setEditingName(currentName);
+      closeSessionMenu();
+    },
+    [closeSessionMenu]
+  );
 
   const handleCancelRename = useCallback(() => {
     setEditingSessionId(null);
@@ -1235,6 +1256,11 @@ export const ChatsPage: FC = () => {
     return sessions.find((s) => s.session_id === selectedSessionId) || null;
   }, [sessions, selectedSessionId]);
 
+  const activeMenuSession = useMemo(() => {
+    if (!menuOpenSessionId) return null;
+    return filteredSessions.find((s) => s.session_id === menuOpenSessionId) || null;
+  }, [filteredSessions, menuOpenSessionId]);
+
   // Map chats to SidebarItem
   const sidebarItems: SidebarItem[] = useMemo(() => {
     return filteredSessions.map((s) => {
@@ -1396,9 +1422,32 @@ export const ChatsPage: FC = () => {
                 id={`btn-session-menu-${item.key}`}
                 title="Session menu"
                 aria-label="Session menu"
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setMenuOpenSessionId((prev) => (prev === item.key ? null : item.key));
+                  if (menuOpenSessionId === item.key) {
+                    closeSessionMenu();
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const menuWidth = 112; // matches w-28
+                  const estimatedMenuHeight = 76;
+                  const gap = 4;
+                  const spaceBelow = window.innerHeight - rect.bottom;
+                  const openUpward =
+                    spaceBelow < estimatedMenuHeight + gap &&
+                    rect.top > estimatedMenuHeight + gap;
+                  const left = Math.max(
+                    8,
+                    Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)
+                  );
+                  setMenuPosition(
+                    openUpward
+                      ? { left, bottom: window.innerHeight - rect.top + gap }
+                      : { left, top: rect.bottom + gap }
+                  );
+                  setMenuOpenSessionId(item.key);
                 }}
                 className={cn(
                   "p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-white/10 transition-all cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-cyan-400",
@@ -1409,40 +1458,6 @@ export const ChatsPage: FC = () => {
               >
                 <MoreVertical className="h-3.5 w-3.5" />
               </button>
-
-              {isMenuOpen && (
-                <div
-                  id={`dropdown-session-menu-${item.key}`}
-                  className="absolute right-0 top-7 z-50 w-28 py-1 bg-zinc-900 border border-white/10 rounded-md shadow-2xl backdrop-blur-md text-xs animate-in fade-in zoom-in-95 duration-100"
-                >
-                  <button
-                    type="button"
-                    id={`btn-rename-session-${item.key}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuOpenSessionId(null);
-                      handleStartRename(item.key, sessionName);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-zinc-300 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors text-left cursor-pointer"
-                  >
-                    <Edit3 className="h-3.5 w-3.5 text-cyan-400" />
-                    <span>Rename</span>
-                  </button>
-                  <button
-                    type="button"
-                    id={`btn-delete-session-${item.key}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuOpenSessionId(null);
-                      setSessionToDelete({ id: item.key, name: sessionName });
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-1.5 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors text-left cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete</span>
-                  </button>
-                </div>
-              )}
             </div>
           </div>
         </div>
@@ -1452,6 +1467,7 @@ export const ChatsPage: FC = () => {
       editingSessionId,
       editingName,
       menuOpenSessionId,
+      closeSessionMenu,
       isRenamingLoading,
       isDeletingSessionId,
       sendingSessions,
@@ -1524,9 +1540,15 @@ export const ChatsPage: FC = () => {
           switchSession(key);
         }}
         isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={setIsSidebarCollapsed}
+        onToggleCollapse={(collapsed) => {
+          if (collapsed) closeSessionMenu();
+          setIsSidebarCollapsed(collapsed);
+        }}
         isOverlayOpen={isOverlaySidebarOpen}
-        onCloseOverlay={() => setIsOverlaySidebarOpen(false)}
+        onCloseOverlay={() => {
+          closeSessionMenu();
+          setIsOverlaySidebarOpen(false);
+        }}
         hideFloatingTrigger={true}
         onScroll={handleSessionsScroll}
         renderItem={renderSidebarItem}
@@ -1542,7 +1564,10 @@ export const ChatsPage: FC = () => {
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             onExpand={() => setIsSidebarCollapsed(false)}
-            onCollapse={() => setIsSidebarCollapsed(true)}
+            onCollapse={() => {
+              closeSessionMenu();
+              setIsSidebarCollapsed(true);
+            }}
             onDeleteAllClick={() => setIsDeleteAllModalOpen(true)}
           />
         }
@@ -1797,6 +1822,60 @@ export const ChatsPage: FC = () => {
           }}
         />
       </section>
+
+      {activeMenuSession &&
+        menuPosition &&
+        createPortal(
+          <div
+            id={`dropdown-session-menu-${activeMenuSession.session_id}`}
+            role="menu"
+            data-session-item-actions
+            style={{
+              position: "fixed",
+              left: `${menuPosition.left}px`,
+              ...(menuPosition.top !== undefined
+                ? { top: `${menuPosition.top}px` }
+                : { bottom: `${menuPosition.bottom}px` }),
+            }}
+            className="z-[60] w-28 py-1 bg-zinc-900 border border-white/10 rounded-md shadow-2xl backdrop-blur-md text-xs select-none"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              id={`btn-rename-session-${activeMenuSession.session_id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeSessionMenu();
+                handleStartRename(
+                  activeMenuSession.session_id,
+                  activeMenuSession.chat_name || activeMenuSession.session_id
+                );
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-zinc-300 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors text-left cursor-pointer"
+            >
+              <Edit3 className="h-3.5 w-3.5 text-cyan-400" />
+              <span>Rename</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              id={`btn-delete-session-${activeMenuSession.session_id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                closeSessionMenu();
+                setSessionToDelete({
+                  id: activeMenuSession.session_id,
+                  name: activeMenuSession.chat_name || activeMenuSession.session_id,
+                });
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 transition-colors text-left cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
+            </button>
+          </div>,
+          document.body
+        )}
 
       <DeleteSessionModal
         session={sessionToDelete}
